@@ -1,0 +1,6 @@
+{
+  "name": "GGA Dossier",
+  "description": "Research archive, open-weights model matrix, 96 GB RTX Pro 6000 budget planner, and submission audit workbench for Kaggle's Generalist Gaming Agent competition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
