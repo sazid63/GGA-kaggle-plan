@@ -1,0 +1,126 @@
+{
+  "v3": {
+    "overall": {
+      "non_skip": 219,
+      "rejects": 0,
+      "turn_wait": 85,
+      "actor_calls": 180,
+      "applied": 219,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 371.52,
+      "actor_step_p95_ms": 516.97,
+      "errors": []
+    },
+    "off_line": {
+      "non_skip": 59,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 57,
+      "applied": 59,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 364.97,
+      "actor_step_p95_ms": 469.5,
+      "errors": []
+    },
+    "blarglike": {
+      "non_skip": 65,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 53,
+      "applied": 65,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 357.71,
+      "actor_step_p95_ms": 519.98,
+      "errors": []
+    },
+    "asteroid_capitalist": {
+      "non_skip": 54,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 38,
+      "applied": 54,
+      "action_delivery_median_ms": 600.0,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 398.92,
+      "actor_step_p95_ms": 552.34,
+      "errors": []
+    },
+    "cavebots": {
+      "non_skip": 41,
+      "rejects": 0,
+      "turn_wait": 85,
+      "actor_calls": 32,
+      "applied": 41,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 432.26,
+      "actor_step_p95_ms": 613.34,
+      "errors": []
+    }
+  },
+  "lean": {
+    "overall": {
+      "non_skip": 224,
+      "rejects": 0,
+      "turn_wait": 41,
+      "actor_calls": 164,
+      "applied": 224,
+      "action_delivery_median_ms": 600.0,
+      "action_delivery_p95_ms": 800,
+      "actor_step_median_ms": 372.67499999999995,
+      "actor_step_p95_ms": 581.93,
+      "errors": []
+    },
+    "off_line": {
+      "non_skip": 51,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 49,
+      "applied": 51,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 600,
+      "actor_step_median_ms": 368.75,
+      "actor_step_p95_ms": 449.85,
+      "errors": []
+    },
+    "blarglike": {
+      "non_skip": 60,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 38,
+      "applied": 60,
+      "action_delivery_median_ms": 600.0,
+      "action_delivery_p95_ms": 800,
+      "actor_step_median_ms": 356.1,
+      "actor_step_p95_ms": 606.68,
+      "errors": []
+    },
+    "asteroid_capitalist": {
+      "non_skip": 49,
+      "rejects": 0,
+      "turn_wait": 0,
+      "actor_calls": 33,
+      "applied": 49,
+      "action_delivery_median_ms": 600,
+      "action_delivery_p95_ms": 800,
+      "actor_step_median_ms": 403.14,
+      "actor_step_p95_ms": 589.6,
+      "errors": []
+    },
+    "cavebots": {
+      "non_skip": 64,
+      "rejects": 0,
+      "turn_wait": 41,
+      "actor_calls": 44,
+      "applied": 64,
+      "action_delivery_median_ms": 400.0,
+      "action_delivery_p95_ms": 800,
+      "actor_step_median_ms": 349.56,
+      "actor_step_p95_ms": 549.03,
+      "errors": []
+    }
+  }
+}

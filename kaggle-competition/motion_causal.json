@@ -1,0 +1,34 @@
+{
+  "columns": [
+    "effective_rejected",
+    "effective_rescued",
+    "ineffective_rejected",
+    "ineffective_rescued"
+  ],
+  "results": {
+    "Pong": [
+      1,
+      186,
+      5,
+      107
+    ],
+    "SpaceInvaders": [
+      2,
+      138,
+      56,
+      74
+    ],
+    "Frostbite": [
+      2,
+      52,
+      155,
+      16
+    ],
+    "Qbert": [
+      0,
+      2,
+      172,
+      118
+    ]
+  }
+}

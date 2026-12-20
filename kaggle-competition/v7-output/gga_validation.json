@@ -1,0 +1,12 @@
+{
+  "routing": "passed",
+  "controller": "passed",
+  "gpu_model": "passed",
+  "actor_seconds": 0.283,
+  "coach_chars": 228,
+  "repair_chars": 271,
+  "rerun": false,
+  "model_state": "ready",
+  "seconds_before_serve": 590.93,
+  "chromium_setup_returncode": 0
+}

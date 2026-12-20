@@ -1,0 +1,2548 @@
+"""ApexGeneralistAgent core module: tested locally before packaging into Kaggle notebook."""
+from __future__ import annotations
+
+import ast as _ast
+import base64
+import collections as _collections
+import contextlib
+import dataclasses
+import hashlib
+import io
+import json
+import math as _math
+import os
+import random as _random
+import re
+import signal
+import sys as _sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+try:
+    from gga.protocol import Action
+except Exception:
+    @dataclasses.dataclass
+    class Action:
+        tool: str
+        params: dict = dataclasses.field(default_factory=dict)
+
+_np = np
+
+# ---- Feature flags & tuned constants ------------------------------------------------------------------
+OURS_DIGIT_KEYS = True
+OURS_CTL_RESUME = True
+OURS_STALL_FRAME = True
+OURS_REFLECT = True
+OURS_STAGNATION = True
+OURS_FIELDS = True
+
+COACH_THINK_DEEP = 2000
+COACH_THINK_FAST = 1150
+COACH_PRESENCE_PENALTY = 0.2
+CONVO_TRIM_AT = 56000
+CONVO_KEEP_PAIRS = 4
+
+TRAIL_HOLD_MS = 1600
+MAX_PROGRAM_MS = 5000
+IMG_SIDE = 1024
+UPSCALE_TO = 640
+FROZEN_EPS = 0.004
+BIG_CHANGE = 0.22
+UNSTICK_AFTER = 6
+GRID_OVERLAY = True
+POINTER_OVERLAY = True
+
+CROP = True
+CROP_MARGIN = 0.02
+CROP_MIN_SIDE = 0.20
+CROP_MIN_CUT = 0.08
+CROP_BG_TOL = 18
+
+JOURNAL_N = 10
+JOURNAL_NOTE_MAX = 240
+JOURNAL_FIELD_MAX = 180
+JOURNAL_MAX_CHARS = 3200
+
+COACH_STALE_S = 14.0
+COMMIT_MAX_S = 1.5
+PROBE_OPEN_S = 3.5
+
+# Turn-based cadence (dennis6886 / ozertuu v2 tuned)
+TURN_SETTLE_S = 0.70
+TURN_SETTLE_MAX_S = 2.60
+TURN_QUIET_S = 0.22
+TURN_LIVE_EPS = 0.012
+TURN_WAIT_MAX_S = 10.0
+
+# Reflection & Stagnation
+REFLECT_KEEP = 4
+REFLECT_MAX = 220
+STAGNANT_N = 3
+STAGNANT_S = 42.0
+
+# Controller constants
+CTL_MAX_S = 45.0
+CTL_PLAN_EVERY_S = 26.0
+CTL_RESEND_S = 1.2
+CTL_STILL = 15
+CTL_MAX_ERR = 3
+CTL_TOL = 32
+CTL_SLOW_S = 0.06
+CTL_MAX_LINES = 5000
+CTL_SRC_MAX = 2400
+CTL_STATIC_S = 5.0
+CTL_ME_N = 6
+CTL_ME_EV = 2
+CTL_ME_R = 0.72
+CTL_SHIFT_MIN = 0.45
+CTL_TRACE = 4
+CTL_VIEW = 250
+REPAIR_COOLDOWN_S = 3.0
+
+DIFF_EPS = 18
+DIFF_MIN_SHARE = 0.005
+
+MENU_SCREEN_RE = re.compile(
+    r'title|main menu|start menu|pause menu|game menu|menu screen|on the menu|'
+    r'game over|try again|play again|press .* to start|click play', re.I)
+_LIVE_MERGE_RE = re.compile(r'\b(2048|tetris|merge|falling|arcade|runner|shooter|racing)\b', re.I)
+_SCORE_BEST_RE = re.compile(r'(?i)\b(?:best|high(?:est)?|hi|record|top)\s*[:=]?\s*-?\d+(?:\.\d+)?')
+
+UNSTICK = [
+    'click 500 500',
+    'tap Space',
+    'tap Enter',
+    'click 500 620',
+    'click 500 720',
+    'tap ArrowRight',
+    'tap ArrowUp',
+    'tap w',
+    'tap d',
+]
+
+NAMED_KEYS = {
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'Enter',
+    'Escape', 'Shift', 'Control', 'Alt', 'Tab', 'Backspace', 'Delete',
+    'PageUp', 'PageDown', 'Home', 'End', 'Insert',
+}
+NAMED_LOWER = {k.lower(): k for k in NAMED_KEYS}
+
+_ALIAS = {
+    'space': 'Space', 'spacebar': 'Space', 'enter': 'Enter', 'return': 'Enter',
+    'esc': 'Escape', 'escape': 'Escape', 'tab': 'Tab', 'shift': 'Shift',
+    'shiftleft': 'Shift', 'lshift': 'Shift', 'ctrl': 'Control', 'control': 'Control',
+    'controlleft': 'Control', 'alt': 'Alt', 'backspace': 'Backspace',
+    'delete': 'Delete', 'del': 'Delete', 'up': 'ArrowUp', 'arrowup': 'ArrowUp',
+    'uparrow': 'ArrowUp', 'down': 'ArrowDown', 'arrowdown': 'ArrowDown',
+    'downarrow': 'ArrowDown', 'left': 'ArrowLeft', 'arrowleft': 'ArrowLeft',
+    'leftarrow': 'ArrowLeft', 'right': 'ArrowRight', 'arrowright': 'ArrowRight',
+    'rightarrow': 'ArrowRight', 'pageup': 'PageUp', 'pagedown': 'PageDown',
+    'home': 'Home', 'end': 'End', 'insert': 'Insert',
+    '↑': 'ArrowUp', '↓': 'ArrowDown', '←': 'ArrowLeft', '→': 'ArrowRight',
+}
+_LMB = {'mouse', 'lmb', 'mouseleft', 'leftmouse', 'leftclick', 'mouse1', 'leftbutton', 'lclick'}
+_RMB = {'rmb', 'mouseright', 'rightmouse', 'rightclick', 'mouse2', 'rightbutton'}
+_NUM = re.compile(r'^-?\d+(?:\.\d+)?$')
+_VERBS = {
+    'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks',
+    'move', 'hover', 'aim', 'drag', 'swipe', 'scroll', 'wheel', 'tap', 'press',
+    'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'clear', 'type', 'skip', 'noop',
+}
+
+
+def _clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def coach_reads_menu(notes):
+    screen = next((l for l in (notes or '').splitlines() if l.upper().startswith('SCREEN')), '')
+    return bool(MENU_SCREEN_RE.search(screen))
+
+
+def norm_key(tok):
+    t = str(tok).strip().strip('"\'`.,:[]{}()')
+    if not t:
+        return None
+    low = t.lower()
+    if low in _ALIAS:
+        k = _ALIAS[low]
+    elif len(t) == 1:
+        k = low if t.isalpha() else t
+    elif low in NAMED_LOWER:
+        k = NAMED_LOWER[low]
+    elif re.fullmatch(r'f\d{1,2}', low):
+        k = low.upper()
+    elif re.fullmatch(r'key[a-z]', low):
+        k = low[3]
+    elif re.fullmatch(r'digit\d', low):
+        k = low[5]
+    else:
+        return None
+    if NAMED_KEYS and len(k) > 1 and k not in NAMED_KEYS:
+        return NAMED_LOWER.get(k.lower())
+    return k
+
+
+def _pick_line(text):
+    text = text.replace('`', ' ').replace('*', ' ')
+    m = re.search(r'ACT\s*:\s*([^\n]*)', text)
+    if m and m.group(1).strip():
+        return m.group(1)
+    for line in text.splitlines():
+        words = line.replace(';', ' ').split()
+        if words and words[0].lower().rstrip(':') in _VERBS:
+            return line
+    return text.splitlines()[0] if text.strip() else ''
+
+
+_BRACKET_CLICK = re.compile(
+    r'(?i)[ \t]*(?:ACT:[ \t]*)?CLICK[ \t]*\[[ \t]*([0-9]{1,3})[ \t]*,[ \t]*([0-9]{1,3})[ \t]*\][ \t]*'
+)
+
+
+def _bracket_line(text):
+    # v5: accept exactly one clean bracket click on its own line (e.g. the ACT line),
+    # even with a trailing newline or other non-action lines such as REASON.
+    hits = [ln.replace('*', ' ').strip() for ln in text.splitlines()
+            if re.search(r'(?i)click[ \t:]*\[', ln)]
+    if len(hits) != 1:
+        return None
+    return _BRACKET_CLICK.fullmatch(hits[0])
+
+
+def parse_program(text):
+    bracket = _BRACKET_CLICK.fullmatch(text) or _bracket_line(text)
+    if bracket:
+        text = 'CLICK {} {}'.format(*bracket.groups())
+    elif re.search(r'(?im)(?:^|[;|])[ \t]*(?:ACT:[ \t]*)?click[ \t:]*\[', text):
+        return []
+    ops = []
+    for part in re.split(r'[;|]', _pick_line(text)):
+        toks = re.sub(r'[,()=]', ' ', part).split()
+        if not toks:
+            continue
+        verb = toks[0].lower().rstrip(':')
+        args = toks[1:]
+        if (OURS_DIGIT_KEYS and verb in ('tap', 'press', 'key', 'hold', 'keys')
+                and args and re.fullmatch(r'\d', args[0])):
+            args = ['Digit' + args[0]] + args[1:]
+        nums = [float(a) for a in args if _NUM.match(a)]
+        words = [a for a in args if not _NUM.match(a)]
+        xy = lambda i=0: (_clamp(int(nums[i]), 0, 999), _clamp(int(nums[i + 1]), 0, 999))
+        try:
+            if verb in ('click', 'lclick') and len(nums) >= 2:
+                ops.append({'op': 'click', 'xy': xy(), 'b': 'left'})
+            elif verb in ('rclick', 'rightclick') and len(nums) >= 2:
+                ops.append({'op': 'click', 'xy': xy(), 'b': 'right'})
+            elif verb in ('dblclick', 'doubleclick') and len(nums) >= 2:
+                ops.append({'op': 'clicks', 'xy': xy(), 'n': 2})
+            elif verb == 'clicks' and len(nums) >= 2:
+                n = int(nums[2]) if len(nums) >= 3 else 10
+                ops.append({'op': 'clicks', 'xy': xy(), 'n': _clamp(n, 1, 40)})
+            elif verb in ('move', 'hover', 'aim') and len(nums) >= 2:
+                ms = int(nums[2]) if len(nums) >= 3 else 0
+                ops.append({'op': 'move', 'xy': xy(), 'ms': _clamp(ms, 0, 3000)})
+            elif verb in ('drag', 'swipe') and len(nums) >= 4:
+                ops.append({'op': 'drag', 'xy': xy(0), 'xy2': xy(2)})
+            elif verb in ('scroll', 'wheel') and len(nums) >= 3:
+                dy = int(_clamp(int(nums[2]), -2000, 2000))
+                if dy != 0:
+                    ops.append({'op': 'scroll', 'xy': xy(0), 'dy': dy})
+            elif verb in ('tap', 'press', 'key') and words:
+                keys = [norm_key(k) for w in words for k in w.split('+')]
+                keys = [k for k in keys if k]
+                n = _clamp(int(nums[0]), 1, 20) if nums else 1
+                if len(keys) == 1:
+                    ops.append({'op': 'tap', 'key': keys[0], 'n': n})
+                elif keys:
+                    ops.append({'op': 'hold', 'keys': keys, 'buttons': [], 'xy': None, 'ms': 120})
+            elif verb in ('hold', 'keys') or (verb not in _VERBS and norm_key(toks[0]) and len(toks[0]) > 1):
+                if verb not in ('hold', 'keys'):
+                    words = [toks[0]] + words
+                keys, buttons = [], []
+                for w in words:
+                    for k in w.split('+'):
+                        lk = k.lower().strip()
+                        if lk in _LMB:
+                            buttons.append('left')
+                        elif lk in _RMB:
+                            buttons.append('right')
+                        else:
+                            nk = norm_key(k)
+                            if nk and nk not in keys:
+                                keys.append(nk)
+                pos, ms = None, None
+                if len(nums) >= 3:
+                    pos, ms = xy(), int(nums[2])
+                elif len(nums) == 2:
+                    pos = xy()
+                elif len(nums) == 1:
+                    ms = int(nums[0])
+                if keys or buttons:
+                    ops.append({
+                        'op': 'hold', 'keys': keys, 'buttons': sorted(set(buttons)),
+                        'xy': pos, 'ms': None if ms is None else _clamp(ms, 0, 3000),
+                    })
+            elif verb in ('wait', 'sleep', 'idle'):
+                ops.append({'op': 'wait', 'ms': _clamp(int(nums[0]) if nums else 300, 0, 3000)})
+            elif verb == 'clear':
+                ops.append({'op': 'clear'})
+            elif verb == 'type':
+                txt = part.split(None, 1)[1].strip().strip('"\'') if len(part.split(None, 1)) > 1 else ''
+                if txt:
+                    ops.append({'op': 'type', 'text': txt[:30]})
+            elif verb in ('skip', 'noop'):
+                ops.append({'op': 'wait', 'ms': 300})
+        except (ValueError, IndexError):
+            continue
+        if len(ops) >= 12:
+            break
+    return ops
+
+
+def fmt_program(ops):
+    out = []
+    for o in ops:
+        k = o['op']
+        if k == 'click':
+            out.append(f"{'click' if o['b'] == 'left' else 'rclick'} {o['xy'][0]} {o['xy'][1]}")
+        elif k == 'clicks':
+            out.append(f"clicks {o['xy'][0]} {o['xy'][1]} {o['n']}")
+        elif k == 'move':
+            out.append(f"move {o['xy'][0]} {o['xy'][1]}" + (f" {o['ms']}" if o['ms'] else ''))
+        elif k == 'drag':
+            out.append(f"drag {o['xy'][0]} {o['xy'][1]} {o['xy2'][0]} {o['xy2'][1]}")
+        elif k == 'scroll':
+            out.append(f"scroll {o['xy'][0]} {o['xy'][1]} {o['dy']}")
+        elif k == 'clear':
+            out.append("clear")
+        elif k == 'tap':
+            out.append(f"tap {o['key']}" + (f" {o['n']}" if o['n'] > 1 else ''))
+        elif k == 'hold':
+            ks = '+'.join(o['keys'] + (['Mouse'] if 'left' in o['buttons'] else []))
+            s = f"hold {ks}"
+            if o['xy']:
+                s += f" {o['xy'][0]} {o['xy'][1]}"
+            if o['ms'] is not None:
+                s += f" {o['ms']}"
+            out.append(s)
+        elif k == 'wait':
+            out.append(f"wait {o['ms']}")
+        elif k == 'type':
+            out.append(f"type {o['text']}")
+    return '; '.join(out)
+
+
+def _as_dict(t):
+    if isinstance(t, dict):
+        return t
+    if hasattr(t, 'model_dump'):
+        return t.model_dump()
+    if dataclasses.is_dataclass(t):
+        return dataclasses.asdict(t)
+    return dict(getattr(t, '__dict__', {}))
+
+
+class ToolTable:
+    def __init__(self, tools):
+        self.schemas = {}
+        for t in tools or []:
+            d = _as_dict(t)
+            name = d.get('name') or getattr(t, 'name', None)
+            schema = d.get('parameters') or d.get('input_schema') or d.get('schema') or d.get('params') or {}
+            if name:
+                self.schemas[str(name)] = schema if isinstance(schema, dict) else {}
+        self.has = lambda n: (not self.schemas) or n in self.schemas
+        seq = self.schemas.get('sequence', {})
+        steps = (seq.get('properties') or {}).get('steps') or {}
+        items = steps.get('items') or {}
+        self.step_fields = set((items.get('properties') or {}).keys())
+        self.max_steps = int(steps.get('maxItems') or 200)
+        dur = (items.get('properties') or {}).get('duration_ms') or {}
+        self.max_dur = int(dur.get('maximum') or 10000)
+
+    def props(self, name):
+        return set(((self.schemas.get(name) or {}).get('properties') or {}).keys())
+
+    def capability_hint(self):
+        if not self.schemas:
+            return ''
+        names = sorted(k for k in self.schemas if k != 'skip')
+        has_mouse = any(k in self.schemas for k in ('click', 'move', 'drag'))
+        has_keys = any(k in self.schemas for k in ('press_key', 'hold_keys', 'sequence'))
+        if has_keys and not has_mouse:
+            return 'Available tools: keyboard only (' + ', '.join(names) + ')'
+        if has_mouse and not has_keys:
+            return 'Available tools: mouse only (' + ', '.join(names) + ')'
+        return ''
+
+
+class Compiler:
+    def __init__(self, W, H, table, pointer, box=None):
+        self.W, self.H, self.t = W, H, table
+        self.box = box or (0, 0, W, H)
+        px, py = pointer if pointer else (W // 2, H // 2)
+        self.px, self.py = int(_clamp(px, 0, max(0, W - 1))), int(_clamp(py, 0, max(0, H - 1)))
+        self.committed_ms = 0
+        self.last_drag_999 = None
+
+    def pix(self, xy):
+        x0, y0, x1, y1 = self.box
+        bw, bh = max(1, x1 - x0), max(1, y1 - y0)
+        rx = int(round(x0 + xy[0] * (bw - 1) / 999))
+        ry = int(round(y0 + xy[1] * (bh - 1) / 999))
+        return (int(_clamp(rx, 0, max(0, self.W - 1))), int(_clamp(ry, 0, max(0, self.H - 1))))
+
+    def single(self, o):
+        t = self.t
+        if o['op'] == 'click' and t.has('click'):
+            x, y = self.pix(o['xy'])
+            p = {'x': x, 'y': y}
+            if o['b'] != 'left':
+                if 'button' not in t.props('click'):
+                    return None
+                p['button'] = o['b']
+            self.px, self.py = x, y
+            return Action('click', p)
+        if o['op'] == 'tap' and o['n'] == 1 and t.has('press_key'):
+            return Action('press_key', {'key': o['key']})
+        if o['op'] == 'move' and not o['ms'] and t.has('move'):
+            x, y = self.pix(o['xy'])
+            self.px, self.py = x, y
+            return Action('move', {'x': x, 'y': y})
+        if o['op'] == 'drag' and t.has('drag'):
+            props = t.props('drag')
+            (x1, y1), (x2, y2) = self.pix(o['xy']), self.pix(o['xy2'])
+            if not props or {'x1', 'y1', 'x2', 'y2'} <= props:
+                self.px, self.py = x2, y2
+                self.last_drag_999 = (o['xy'], o['xy2'])
+                return Action('drag', {'x1': x1, 'y1': y1, 'x2': x2, 'y2': y2})
+        if o['op'] == 'scroll' and t.has('scroll'):
+            props = t.props('scroll')
+            req = set((t.schemas.get('scroll') or {}).get('required') or ())
+            x, y = self.pix(o['xy'])
+            p = {}
+            if not props or 'x' in props:
+                p['x'], p['y'] = x, y
+            if not props or 'delta_y' in props:
+                p['delta_y'] = int(o['dy'])
+            elif 'dy' in props:
+                p['dy'] = int(o['dy'])
+            if 'delta_x' in req:
+                p['delta_x'] = 0
+            elif 'dx' in req:
+                p['dx'] = 0
+            if p:
+                self.px, self.py = x, y
+                return Action('scroll', p)
+        return None
+
+    def sequence(self, ops):
+        steps, total, open_ms = [], 0, 0
+        cap = max(4, self.t.max_steps) - 1
+
+        def add(keys, buttons, ms, pos=None):
+            nonlocal total
+            if len(steps) >= cap:
+                return
+            if pos is not None:
+                self.px, self.py = pos
+            ms = int(_clamp(ms, 0, self.t.max_dur))
+            steps.append({'keys': list(keys), 'buttons': list(buttons), 'x': self.px, 'y': self.py, 'duration_ms': ms})
+            total += ms
+
+        for i, o in enumerate(ops):
+            if total >= MAX_PROGRAM_MS or len(steps) >= cap:
+                break
+            last = i == len(ops) - 1
+            k = o['op']
+            if k == 'click':
+                add([], [], 20, self.pix(o['xy']))
+                add([], [o['b']], 50)
+                add([], [], 40)
+            elif k == 'clicks':
+                add([], [], 20, self.pix(o['xy']))
+                for _ in range(o['n']):
+                    add([], ['left'], 30)
+                    add([], [], 30)
+            elif k == 'move':
+                add([], [], max(40, o['ms']), self.pix(o['xy']))
+            elif k == 'drag':
+                (x1, y1), (x2, y2) = self.pix(o['xy']), self.pix(o['xy2'])
+                self.last_drag_999 = (o['xy'], o['xy2'])
+                add([], [], 30, (x1, y1))
+                add([], ['left'], 55, (x1, y1))
+                for j in range(1, 9):
+                    add([], ['left'], 30, (x1 + (x2 - x1) * j // 8, y1 + (y2 - y1) * j // 8))
+                add([], ['left'], 65, (x2, y2))
+                add([], [], 35)
+            elif k == 'tap':
+                for _ in range(o['n']):
+                    add([o['key']], [], 70)
+                    add([], [], 40)
+            elif k == 'hold':
+                ms = o['ms'] if o['ms'] is not None else (TRAIL_HOLD_MS if last else 300)
+                if last and o['ms'] is None:
+                    open_ms = ms
+                add(o['keys'], o['buttons'], ms, self.pix(o['xy']) if o['xy'] else None)
+            elif k == 'wait':
+                add([], [], o['ms'])
+            elif k == 'scroll':
+                add([], [], 30, self.pix(o['xy']))
+                skey = 'PageDown' if o['dy'] >= 0 else 'PageUp'
+                if not NAMED_KEYS or skey in NAMED_KEYS:
+                    add([skey], [], 60)
+                    add([], [], 30)
+            elif k == 'clear':
+                ctrl = 'Control' if (not NAMED_KEYS or 'Control' in NAMED_KEYS) else None
+                bs = 'Backspace' if (not NAMED_KEYS or 'Backspace' in NAMED_KEYS) else None
+                if ctrl and bs:
+                    add([ctrl, 'a'], [], 45)
+                    add([], [], 20)
+                    add([bs], [], 45)
+                    add([], [], 20)
+                if bs:
+                    for _ in range(8):
+                        add([bs], [], 25)
+                        add([], [], 15)
+            elif k == 'type':
+                for ch in o['text']:
+                    key = 'Space' if ch == ' ' else (ch.lower() if ch.isalpha() else ch)
+                    add([key], [], 50)
+                    add([], [], 30)
+        steps.append({'keys': [], 'buttons': [], 'x': self.px, 'y': self.py, 'duration_ms': 0})
+        self.committed_ms = max(0, total - open_ms)
+        if self.t.step_fields:
+            steps = [{k: v for k, v in s.items() if k in self.t.step_fields} for s in steps]
+        return Action('sequence', {'steps': steps})
+
+    def fallback(self, o):
+        a = self.single(o)
+        if a is not None:
+            return a
+        t = self.t
+        if o['op'] in ('click', 'clicks') and t.has('click'):
+            x, y = self.pix(o['xy'])
+            self.px, self.py = x, y
+            return Action('click', {'x': x, 'y': y})
+        if o['op'] == 'tap' and t.has('press_key'):
+            return Action('press_key', {'key': o['key']})
+        if o['op'] == 'hold' and o['keys']:
+            props = t.props('hold_keys')
+            if 'hold_keys' in t.schemas and 'keys' in props:
+                p = {'keys': o['keys']}
+                for name in ('duration_ms', 'ms', 'duration'):
+                    if name in props:
+                        p[name] = o['ms'] if o['ms'] is not None else TRAIL_HOLD_MS
+                return Action('hold_keys', p)
+            if t.has('press_key'):
+                return Action('press_key', {'key': o['keys'][0]})
+        if o['op'] == 'hold' and o['xy'] and t.has('click'):
+            x, y = self.pix(o['xy'])
+            self.px, self.py = x, y
+            return Action('click', {'x': x, 'y': y})
+        if o['op'] == 'type' and t.has('press_key'):
+            ch = o['text'][0]
+            return Action('press_key', {'key': 'Space' if ch == ' ' else ch.lower()})
+        return Action('skip')
+
+    def compile(self, ops, use_sequence):
+        if not ops:
+            return Action('skip')
+        if ops[0].get('op') == 'scroll':
+            a = self.single(ops[0])
+            if a is not None:
+                return a
+            rest = [o for o in ops[1:] if o.get('op') != 'scroll']
+            return self.compile(rest, use_sequence) if rest else Action('skip')
+        clean = [o for o in ops if o.get('op') != 'scroll']
+        if not clean:
+            return Action('skip')
+        if len(clean) == 1:
+            a = self.single(clean[0])
+            if a is not None:
+                return a
+        if use_sequence and self.t.has('sequence'):
+            return self.sequence(clean)
+        return self.fallback(clean[0])
+
+
+# ---- Image helpers & visual overlays ------------------------------------------------------------------
+def _small(frame):
+    return np.asarray(frame.resize((64, 36), Image.BILINEAR), dtype=np.float32) / 255.0
+
+
+def _screen_key(small):
+    q = (small * 5.99).astype(np.uint8)[::4, ::4].tobytes()
+    return hashlib.md5(q).hexdigest()[:10]
+
+
+def _jpeg_of(x):
+    if isinstance(x, (bytes, bytearray)):
+        return bytes(x)
+    return getattr(x, 'image', None) or (x.get('image') if isinstance(x, dict) else None)
+
+
+def _refusal(la):
+    if not la:
+        return None
+    if not isinstance(la, dict):
+        return None
+    if la.get('ok') is False and la.get('error'):
+        return str(la['error'])[:160]
+    for d in la.get('dropped') or []:
+        return str(d.get('reason') or d.get('code') or 'dropped')[:160]
+    return None
+
+
+def content_box(frame):
+    a = np.asarray(frame.resize((160, 90), Image.BILINEAR), dtype=np.int16)
+    corner = np.median(np.vstack([a[0], a[-1], a[:, 0], a[:, -1]]), axis=0)
+    fg = np.abs(a - corner).max(axis=2) > CROP_BG_TOL
+    ys, xs = np.where(fg)
+    if len(xs) < 20:
+        return None
+    w, h = frame.size
+    return (int(xs.min()) * w / 160, int(ys.min()) * h / 90,
+            (int(xs.max()) + 1) * w / 160, (int(ys.max()) + 1) * h / 90)
+
+
+_FONT = None
+def _get_font():
+    global _FONT
+    if _FONT is None:
+        try:
+            _FONT = ImageFont.load_default()
+        except Exception:
+            _FONT = False
+    return _FONT or None
+
+
+_GRID_CACHE = {}
+def grid_overlay(im):
+    w, h = im.size
+    key = (w, h)
+    cached = _GRID_CACHE.get(key)
+    if cached is None:
+        mask_arr = np.zeros((h, w), dtype=bool)
+        for v in range(100, 1000, 100):
+            x = min(w - 1, round(v * (w - 1) / 999))
+            y = min(h - 1, round(v * (h - 1) / 999))
+            mask_arr[:, x] = True
+            mask_arr[y, :] = True
+        lbl = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        dl = ImageDraw.Draw(lbl)
+        font = _get_font()
+        for v in range(100, 1000, 100):
+            x = min(w - 1, round(v * (w - 1) / 999))
+            y = min(h - 1, round(v * (h - 1) / 999))
+            s = str(v)
+            dl.text((x + 3, 2), s, fill=(255, 105, 255, 225), font=font)
+            dl.text((2, y + 2), s, fill=(255, 105, 255, 225), font=font)
+        larr = np.asarray(lbl)
+        tmask = larr[..., 3] > 0
+        _GRID_CACHE[key] = cached = (mask_arr, tmask, larr[tmask, :3])
+    mask_arr, tmask, tcol = cached
+    arr = np.asarray(im, dtype=np.uint8).copy()
+    arr[mask_arr] = ((arr[mask_arr].astype(np.uint16) * 185 + np.array([255, 60, 255], dtype=np.uint16) * 70) // 255).astype(np.uint8)
+    arr[tmask] = tcol
+    return Image.fromarray(arr)
+
+
+def draw_pointer_aids(im, pointer_999=None, last_drag_999=None):
+    if pointer_999 is None and last_drag_999 is None:
+        return im
+    out = im.copy()
+    d = ImageDraw.Draw(out)
+    w, h = out.size
+    if last_drag_999 is not None:
+        (x1, y1), (x2, y2) = last_drag_999
+        px1 = int(round(x1 * (w - 1) / 999))
+        py1 = int(round(y1 * (h - 1) / 999))
+        px2 = int(round(x2 * (w - 1) / 999))
+        py2 = int(round(y2 * (h - 1) / 999))
+        d.line([(px1, py1), (px2, py2)], fill=(255, 210, 60), width=2)
+        d.ellipse([(px2 - 4, py2 - 4), (px2 + 4, py2 + 4)], fill=(255, 210, 60))
+    if pointer_999 is not None:
+        px = int(round(pointer_999[0] * (w - 1) / 999))
+        py = int(round(pointer_999[1] * (h - 1) / 999))
+        r = 7
+        d.ellipse([(px - r, py - r), (px + r, py + r)], outline=(60, 255, 130), width=2)
+        d.line([(px - r - 4, py), (px + r + 4, py)], fill=(60, 255, 130), width=1)
+        d.line([(px, py - r - 4), (px, py + r + 4)], fill=(60, 255, 130), width=1)
+    return out
+
+
+# ---- 20 FPS Controller Perception, Tracker & Sandbox --------------------------------------------------
+_SAFE_BUILTINS = {
+    'abs': abs, 'all': all, 'any': any, 'bool': bool, 'dict': dict, 'divmod': divmod,
+    'enumerate': enumerate, 'float': float, 'int': int, 'isinstance': isinstance,
+    'len': len, 'list': list, 'max': max, 'min': min, 'pow': pow, 'range': range,
+    'reversed': reversed, 'round': round, 'set': set, 'sorted': sorted, 'str': str,
+    'sum': sum, 'tuple': tuple, 'zip': zip,
+}
+_MATH_NAMES = {k: getattr(_math, k) for k in (
+    'sin', 'cos', 'tan', 'atan2', 'hypot', 'sqrt', 'pi', 'floor', 'ceil', 'fabs'
+)}
+_BAD_NODES = (
+    _ast.Import, _ast.ImportFrom, _ast.While, _ast.Try, _ast.With, _ast.AsyncWith,
+    _ast.AsyncFor, _ast.AsyncFunctionDef, _ast.ClassDef, _ast.Global, _ast.Nonlocal,
+    _ast.Raise, _ast.Delete,
+)
+_BAD_NAMES = {
+    '__import__', 'eval', 'exec', 'compile', 'open', 'input', 'getattr', 'setattr',
+    'delattr', 'globals', 'locals', 'vars', 'dir', 'breakpoint', 'type', 'object',
+}
+_IMPORT_OK = re.compile(r'^\s*(?:import\s+(?:math|random)\b|from\s+math\s+import\b)')
+_FIELD = re.compile(r'^\s*(SCREEN|SCORE|LEARNED|REFLECT|PLAN|MODE|ACT|CODE)\s*:')
+_CTL_FILE = '<controller>'
+_CTL_FILE_P = _CTL_FILE
+
+
+def _make_point(x=0, y=0):
+    return (int(round(x)), int(round(y)))
+
+
+def _gray(view):
+    return (0.299 * view[..., 0] + 0.587 * view[..., 1] + 0.114 * view[..., 2]).astype(_np.int16)
+
+
+def ctl_view(frame, fbox=None):
+    im = frame.crop(fbox) if fbox else frame
+    im = im.copy()
+    im.thumbnail((CTL_VIEW, CTL_VIEW))
+    return _np.asarray(im, dtype=_np.int16)
+
+
+def ctl_still(a, b):
+    return a is not None and b is not None and a.shape == b.shape and int(_np.abs(a - b).max()) <= 4
+
+
+def ctl_motion_mask(current, previous, tolerance):
+    moving = _np.abs(current[..., 0] - previous[..., 0]) > tolerance
+    for band in (1, 2):
+        moving |= _np.abs(current[..., band] - previous[..., band]) > tolerance
+    return moving
+
+
+def _near_rgb(a, b, tol=45):
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) <= tol
+
+
+class Blob:
+    __slots__ = ('x', 'y', 'w', 'h', 'n', 'rgb', 'r', 'g', 'b', 'static')
+
+    def __init__(self, x, y, w, h, n, rgb, static=False):
+        self.x, self.y, self.w, self.h, self.n = int(x), int(y), int(w), int(h), int(n)
+        self.rgb = tuple(int(c) for c in rgb)
+        self.r, self.g, self.b = self.rgb
+        self.static = bool(static)
+
+    def __repr__(self):
+        return f"({self.x},{self.y} {self.w}x{self.h}{' static' if self.static else ''})"
+
+
+def ctl_blobs(mask, limit=24, min_n=1, img=None, static=None):
+    h, w = mask.shape
+    ys, xs = _np.nonzero(mask)
+    if len(xs) < min_n:
+        return []
+    seen = _np.zeros((h, w), dtype=bool)
+    out = []
+    for y0, x0 in zip(ys.tolist(), xs.tolist()):
+        if seen[y0, x0]:
+            continue
+        seen[y0, x0] = True
+        q = [(y0, x0)]
+        i = 0
+        sumx = sumy = 0
+        minx = maxx = x0
+        miny = maxy = y0
+        stat = 0
+        sr = sg = sb = 0
+        while i < len(q):
+            y, x = q[i]
+            i += 1
+            sumx += x
+            sumy += y
+            if x < minx: minx = x
+            if x > maxx: maxx = x
+            if y < miny: miny = y
+            if y > maxy: maxy = y
+            if static is not None and static[y, x]:
+                stat += 1
+            if img is not None:
+                p = img[y, x]
+                sr += int(p[0]); sg += int(p[1]); sb += int(p[2])
+            if x > 0 and mask[y, x - 1] and not seen[y, x - 1]:
+                seen[y, x - 1] = True; q.append((y, x - 1))
+            if x + 1 < w and mask[y, x + 1] and not seen[y, x + 1]:
+                seen[y, x + 1] = True; q.append((y, x + 1))
+            if y > 0 and mask[y - 1, x] and not seen[y - 1, x]:
+                seen[y - 1, x] = True; q.append((y - 1, x))
+            if y + 1 < h and mask[y + 1, x] and not seen[y + 1, x]:
+                seen[y + 1, x] = True; q.append((y + 1, x))
+        n = len(q)
+        if n < min_n:
+            continue
+        cx = int(round((sumx / n) * 999 / max(1, w - 1)))
+        cy = int(round((sumy / n) * 999 / max(1, h - 1)))
+        bw = max(1, int(round((maxx - minx + 1) * 1000 / w)))
+        bh = max(1, int(round((maxy - miny + 1) * 1000 / h)))
+        rgb = (sr // n, sg // n, sb // n) if img is not None else (0, 0, 0)
+        is_stat = static is not None and stat >= 0.7 * n
+        out.append(Blob(cx, cy, bw, bh, n, rgb, is_stat))
+    out.sort(key=lambda b: b.n, reverse=True)
+    return out[:limit]
+
+
+_KEY_DIRS = {
+    'ArrowLeft': (-1, 0), 'a': (-1, 0), 'ArrowRight': (1, 0), 'd': (1, 0),
+    'ArrowUp': (0, -1), 'w': (0, -1), 'ArrowDown': (0, 1), 's': (0, 1),
+}
+
+
+def ctl_keys_dir(cmd):
+    if not cmd:
+        return None
+    dx = dy = 0.0
+    for part in str(cmd).split(';'):
+        toks = part.strip().split()
+        if not toks or toks[0].lower() not in ('hold', 'keys', 'tap'):
+            continue
+        for k in toks[1].split('+'):
+            nk = norm_key(k)
+            if nk in _KEY_DIRS:
+                vx, vy = _KEY_DIRS[nk]
+                dx += vx; dy += vy
+    n = _math.hypot(dx, dy)
+    return (dx / n, dy / n) if n > 0 else None
+
+
+_WIN = {}
+def ctl_scene_shift(prev, cur, static=None):
+    if prev is None or cur is None or prev.shape != cur.shape:
+        return 0, 0, 0.0
+    h, w = cur.shape[:2]
+    area = h * w
+    live = _np.ones((h, w), bool) if static is None or static.shape != (h, w) else ~static
+    c0 = int(((_np.abs(cur - prev).max(-1) > CTL_TOL) & live).sum())
+    if c0 < max(20, 0.03 * area):
+        return 0, 0, 1.0
+    big = 0.0 if c0 >= 0.25 * area else 1.0
+    a, b = _gray(prev).astype(_np.float32), _gray(cur).astype(_np.float32)
+    if not live.all():
+        a[~live] = a[live].mean()
+        b[~live] = b[live].mean()
+    win = _WIN.get((h, w))
+    if win is None:
+        win = _WIN[(h, w)] = _np.outer(_np.hanning(h), _np.hanning(w)).astype(_np.float32)
+    F = _np.fft.rfft2((a - a.mean()) * win)
+    G = _np.fft.rfft2((b - b.mean()) * win)
+    R = G * _np.conj(F)
+    R /= _np.abs(R) + 1e-9
+    r = _np.fft.irfft2(R, s=(h, w))
+    r[0, 0] = -1.0
+    best = None
+    for i in _np.argpartition(r.ravel(), -5)[-5:]:
+        dy, dx = divmod(int(i), w)
+        dy = dy - h if dy > h // 2 else dy
+        dx = dx - w if dx > w // 2 else dx
+        if abs(dx) >= w // 3 or abs(dy) >= h // 3:
+            continue
+        ys, xs = slice(max(0, dy), h + min(0, dy)), slice(max(0, dx), w + min(0, dx))
+        ys0, xs0 = slice(max(0, -dy), h + min(0, -dy)), slice(max(0, -dx), w + min(0, -dx))
+        c, m = cur[ys, xs], live[ys, xs]
+        cg = int(((_np.abs(c - prev[ys0, xs0]).max(-1) > CTL_TOL) & m).sum())
+        cz = int(((_np.abs(c - prev[ys, xs]).max(-1) > CTL_TOL) & m).sum())
+        if cg <= 0.5 * cz and cz - cg >= 0.03 * area and (best is None or cz - cg > best[0]):
+            best = (cz - cg, dx, dy, 1.0 - cg / max(1, cz))
+    if best is None:
+        return 0, 0, big
+    return best[1], best[2], best[3]
+
+
+def _key_events(h):
+    return sum(1 for p, q in zip(h, list(h)[1:]) if (p[0], p[1]) != (q[0], q[1]))
+
+
+def _responses(h):
+    h = list(h)
+    n = 0
+    for i in range(1, len(h)):
+        ux, uy = h[i][0], h[i][1]
+        if (ux, uy) == (h[i - 1][0], h[i - 1][1]) or (ux, uy) == (0.0, 0.0):
+            continue
+        if any(h[j][2] * ux + h[j][3] * uy >= max(3.0, abs(h[j][2] * uy - h[j][3] * ux))
+               for j in (i, i + 1) if j < len(h) and (h[j][0], h[j][1]) == (ux, uy)):
+            n += 1
+    return n
+
+
+def _sprite(b):
+    return max(b.w, b.h) <= 3.5 * min(b.w, b.h) and max(b.w, b.h) <= 180
+
+
+def _worldly(h):
+    mov = [s for s in h if abs(s[2]) + abs(s[3]) >= 3]
+    shr = sum(1 for s in mov if len(s) > 6 and s[6])
+    return shr >= 3 and shr >= 0.4 * len(mov)
+
+
+def update_motion(track, blob, t, ambiguous):
+    dt = t - track['seen']
+    last = track.pop('sample_velocity', None)
+    track.pop('velocity', None)
+    if ambiguous or dt < 0.08 or dt > 0.85:
+        return
+    v = ((blob.x - track['x']) / dt, (blob.y - track['y']) / dt)
+    track['sample_velocity'] = v
+    if last and _math.dist(v, last) <= max(24, 0.55 * _math.hypot(*v)):
+        track['velocity'] = tuple((2 * x + y) / 3 for x, y in zip(v, last))
+
+
+class CtlTracker:
+    def __init__(self):
+        self.prior = None
+        self.reset()
+
+    def reset(self):
+        self.view = self.prev = None
+        self.changed_t = None
+        self.tracks = []
+        self.t = 0.0
+        self.moves = 0
+        self.u_prev = (0.0, 0.0)
+        self.shift = (0.0, 0.0, 0.0)
+        self.ghist = _collections.deque(maxlen=40)
+        self.follow = False
+        self.follow_known = False
+        self.me_ref = None
+        self._me = (None, None)
+        self.last_cmd = None
+        self.last_scene = False
+
+    def static_mask(self):
+        if self.changed_t is None:
+            return None
+        return (self.t - self.changed_t) >= CTL_STATIC_S
+
+    def update(self, view, t, cmd=None, scene_change=False):
+        if view is None:
+            return
+        if self.view is not None and view.shape != self.view.shape:
+            self.reset()
+        static = self.static_mask()
+        self.prev, self.view, self.t = self.view, view, float(t)
+        if self.changed_t is None:
+            self.changed_t = _np.full(view.shape[:2], self.t, _np.float32)
+        elif self.prev is not None:
+            self.changed_t[_np.abs(view - self.prev).max(-1) > CTL_TOL] = self.t
+        if scene_change:
+            self.tracks = []
+            self.ghist.clear()
+            self.follow = self.follow_known = False
+        self.last_cmd, self.last_scene = cmd, bool(scene_change)
+        u = ctl_keys_dir(cmd) or (0.0, 0.0)
+        self.moves += u != (0.0, 0.0)
+        h, w = view.shape[:2]
+        if self.prev is not None and not scene_change:
+            dx, dy, pk = ctl_scene_shift(self.prev, view, static)
+            self.shift = (dx * 1000.0 / w, dy * 1000.0 / h, pk)
+        else:
+            self.shift = (0.0, 0.0, 0.0)
+        gx, gy, pk = self.shift
+        if pk >= CTL_SHIFT_MIN:
+            self.ghist.append((u[0], u[1], -gx, -gy, self.u_prev[0], self.u_prev[1]))
+            if len(self.ghist) >= 10 and _key_events(self.ghist) >= CTL_ME_EV:
+                r, gain = self._fit(self.ghist)
+                self.follow = (r >= 0.6 and gain >= 2.0) or (self.follow and r >= 0.35)
+                self.follow_known = True
+        self._match(self._objects(view), u)
+        self.u_prev = u
+
+    def _objects(self, view):
+        h, w = view.shape[:2]
+        area = float(h * w)
+        static = self.static_mask()
+        q = (view >> 5).astype(_np.int32)
+        code = (q[..., 0] << 6) | (q[..., 1] << 3) | q[..., 2]
+        counts = _np.bincount(code.ravel(), minlength=512)
+        bg_code = int(_np.argmax(counts))
+        bg = (bg_code >> 6, (bg_code >> 3) & 7, bg_code & 7)
+        blobs = []
+        for c in _np.argsort(-counts, kind='stable'):
+            nc = counts[c]
+            if nc < 2:
+                break
+            if nc > 0.25 * area:
+                continue
+            r, g, b = (int(c) >> 6, (int(c) >> 3) & 7, int(c) & 7)
+            if max(abs(r - bg[0]), abs(g - bg[1]), abs(b - bg[2])) <= 1:
+                continue
+            for bl in ctl_blobs(code == c, limit=8, min_n=2, img=view, static=static):
+                if bl.n <= 0.15 * area:
+                    blobs.append(bl)
+        return blobs
+
+    def _match(self, blobs, u):
+        used = set()
+        gx, gy, pk = self.shift
+        pairs = []
+        for ti, tr in enumerate(self.tracks):
+            for bi, bl in enumerate(blobs):
+                if not _near_rgb(tr['rgb'], bl.rgb):
+                    continue
+                if max(bl.n, tr['n']) > 4 * min(bl.n, tr['n']):
+                    continue
+                d = _math.hypot(bl.x - tr['x'], bl.y - tr['y'])
+                if d <= 150:
+                    pairs.append((d, ti, bi))
+        pairs.sort()
+        matched_t, matched_b = set(), set()
+        new_steps = []
+        for d, ti, bi in pairs:
+            if ti in matched_t or bi in matched_b:
+                continue
+            matched_t.add(ti); matched_b.add(bi)
+            tr, bl = self.tracks[ti], blobs[bi]
+            dx, dy = bl.x - tr['x'], bl.y - tr['y']
+            if pk >= CTL_SHIFT_MIN:
+                dx -= gx; dy -= gy
+            update_motion(tr, bl, self.t, False)
+            step = [u[0], u[1], dx, dy, self.u_prev[0], self.u_prev[1], False]
+            tr['hist'].append(step)
+            tr['x'], tr['y'], tr['n'], tr['rgb'], tr['blob'], tr['seen'] = bl.x, bl.y, bl.n, bl.rgb, bl, self.t
+            new_steps.append((tr, step))
+        for i, (tr, step) in enumerate(new_steps):
+            dx, dy = step[2], step[3]
+            if abs(dx) + abs(dy) < 3:
+                continue
+            shared = sum(
+                1 for j, (otr, ostep) in enumerate(new_steps)
+                if j != i and _math.hypot(otr['x'] - tr['x'], otr['y'] - tr['y']) > 120
+                and abs(ostep[2] - dx) + abs(ostep[3] - dy) < 8
+            )
+            step[6] = shared >= 2
+        self.tracks = [tr for tr in self.tracks if self.t - tr['seen'] <= 0.8]
+        for bi, bl in enumerate(blobs):
+            if bi not in matched_b and not bl.static:
+                self.tracks.append({
+                    'x': bl.x, 'y': bl.y, 'n': bl.n, 'rgb': bl.rgb, 'blob': bl,
+                    'seen': self.t, 'hist': _collections.deque(maxlen=30),
+                })
+
+    @staticmethod
+    def _fit(h):
+        xs = [(s[0], s[1], s[4], s[5]) for s in h]
+        ys = [(s[2], s[3]) for s in h]
+        if len(xs) < 3:
+            return 0.0, 0.0
+        best_r, best_g = -1.0, 0.0
+        for u_cur, u_prev in ((True, False), (False, True), (True, True)):
+            sx = sy = sxx = syy = sxy = 0.0
+            n = 0
+            for (ux, uy, px, py), (dx, dy) in zip(xs, ys):
+                vx = (ux if u_cur else 0.0) + (px if u_prev else 0.0)
+                vy = (uy if u_cur else 0.0) + (py if u_prev else 0.0)
+                if vx == 0.0 and vy == 0.0:
+                    continue
+                mag = _math.hypot(vx, vy)
+                vx /= mag; vy /= mag
+                proj = dx * vx + dy * vy
+                n += 1
+                sx += 1.0; sy += proj; sxx += 1.0; syy += proj * proj; sxy += proj
+            if n < 3:
+                continue
+            mean = sy / n
+            if mean <= 0:
+                continue
+            var = max(1e-9, syy / n - mean * mean)
+            r = mean / _math.sqrt(mean * mean + var)
+            if r > best_r:
+                best_r, best_g = r, mean
+        return best_r, best_g
+
+    def me_track(self):
+        if self._me[0] == self.t:
+            return self._me[1]
+        best = None
+        if not self.follow:
+            kn = self.prior is not None
+            cands = []
+            for tr in self.tracks:
+                h, b = tr['hist'], tr['blob']
+                tr['r'] = 0.0
+                if (tr['seen'] != self.t or b.static or len(h) < (4 if kn else CTL_ME_N)
+                        or _key_events(h) < (1 if kn else CTL_ME_EV) or _responses(h) < (1 if kn else 2)
+                        or not _sprite(b) or _worldly(h)):
+                    continue
+                r, gain = self._fit(h)
+                tr['r'] = r
+                if r >= (CTL_ME_R - 0.1 if kn else CTL_ME_R) and gain >= 2.0:
+                    cands.append(tr)
+            if cands:
+                best = max(cands, key=lambda tr: tr['r'])
+                near = [tr for tr in cands if _math.hypot(tr['x'] - best['x'], tr['y'] - best['y']) < 60]
+                best = max(near, key=lambda tr: tr['n'])
+                self.prior = (best['rgb'], best['n'])
+            else:
+                last = self.me_ref
+                if (last is not None and self.t - last['seen'] <= 0.6 and not last['blob'].static
+                        and _sprite(last['blob']) and not _worldly(last['hist'])
+                        and any(tr is last for tr in self.tracks)):
+                    h = last['hist']
+                    if _key_events(h) < CTL_ME_EV or self._fit(h)[0] >= 0.3:
+                        best = last
+        self.me_ref = best
+        self._me = (self.t, best)
+        return best
+
+    def me(self):
+        tr = self.me_track()
+        return tr['blob'] if tr is not None else None
+
+    def vel_of(self, blob):
+        if not isinstance(blob, Blob):
+            return (0.0, 0.0)
+        matches = [
+            tr for tr in self.tracks
+            if tr['seen'] == self.t and _near_rgb(tr['rgb'], blob.rgb)
+            and abs(tr['x'] - blob.x) + abs(tr['y'] - blob.y) <= 14
+        ]
+        if len(matches) == 1 and matches[0].get('velocity'):
+            v = matches[0]['velocity']
+            return (round(float(v[0]), 1), round(float(v[1]), 1))
+        return (0.0, 0.0)
+
+    def describe(self):
+        tr = self.me_track()
+        if tr is not None:
+            b = tr['blob']
+            return (f'  player (its motion followed your movement keys over {len(tr["hist"])} observations): {b!r} '
+                    f'rgb({b.r},{b.g},{b.b}) = s.me()')
+        if self.moves < 8:
+            return '  player: not identified yet (s.me() is None until movement keys have moved it)'
+        if self.follow:
+            return ('  player: the scene scrolls against your movement keys, so the camera follows the player, who '
+                    'keeps its place on screen (usually near the middle; s.me() is None: steer by the scene)')
+        return '  player: no object followed the movement keys (s.me() is None; find it by colour)'
+
+
+def ctl_palette(cur, prev=None, k=9, tracker=None):
+    h, w, _ = cur.shape
+    static = tracker.static_mask() if tracker is not None else None
+    q = (cur >> 5).astype(_np.int32)
+    code = (q[..., 0] << 6) | (q[..., 1] << 3) | q[..., 2]
+    counts = _np.bincount(code.ravel(), minlength=512)
+    total = float(h * w)
+    lines, shown, bg = [], 0, None
+    for c in _np.argsort(-counts, kind='stable'):
+        nc = counts[c]
+        if nc < max(4, total * 0.0002) or shown >= k:
+            break
+        mask = code == c
+        r, g, b = (int(v) for v in cur[mask].mean(0))
+        share = nc / total
+        if not lines and share >= 0.25:
+            lines.append(f'  background ({r},{g},{b}) {share:.0%}')
+            bg = (r, g, b)
+            continue
+        if bg is not None and max(abs(r - bg[0]), abs(g - bg[1]), abs(b - bg[2])) < CTL_TOL:
+            continue
+        bl = ctl_blobs(mask, limit=999, min_n=2, static=static)
+        if not bl:
+            continue
+        shown += 1
+        more = f' (+{len(bl) - 6} more)' if len(bl) > 6 else ''
+        lines.append(f'  ({r},{g},{b}) {100 * share:.1f}%: ' + ' '.join(map(repr, bl[:6])) + more)
+    if prev is not None and prev.shape == cur.shape:
+        mv = ctl_blobs(_np.abs(cur - prev).max(-1) > CTL_TOL, limit=6, min_n=2)
+        lines.append('  moving now: ' + (' '.join(map(repr, mv)) if mv else 'nothing'))
+    if tracker is not None:
+        lines.append(tracker.describe())
+    return '\n'.join(lines)
+
+
+def lead(state, blob, seconds=0.2):
+    point = state._xy(blob)
+    tracker = state._tracker
+    if not tracker or not isinstance(blob, Blob):
+        return point
+    vx, vy = tracker.vel_of(blob)
+    if vx == 0.0 and vy == 0.0:
+        return point
+    dt = min(0.45, max(0.0, float(seconds)))
+    return (
+        int(_clamp(round(point[0] + _clamp(dt * vx, -100, 100)), 0, 999)),
+        int(_clamp(round(point[1] + _clamp(dt * vy, -100, 100)), 0, 999)),
+    )
+
+
+class CtlState:
+    """Rich <1ms vision & spatial toolkit exposed as `s` inside def control(s)."""
+
+    def __init__(self, cur, prev, mem, t, n, last, tracker=None):
+        self._cur, self._prev, self._cache = cur, prev, {}
+        self.mem, self.t, self.n, self.last = mem, t, n, last
+        self.W = self.H = 1000
+        self.seen = {}
+        self._tracker = tracker if tracker is not None and tracker.view is cur else None
+        self._static = self._tracker.static_mask() if self._tracker is not None else None
+        sh = self._tracker.shift if self._tracker is not None else (0.0, 0.0, 0.0)
+        self.shift = (int(round(sh[0])), int(round(sh[1]))) if sh[2] >= CTL_SHIFT_MIN else (0, 0)
+
+    def find(self, rgb, tol=CTL_TOL, min_n=1):
+        key = ('f', tuple(int(v) for v in list(rgb)[:3]), int(tol), int(min_n))
+        if key not in self._cache:
+            d = _np.abs(self._cur - _np.array(key[1], dtype=_np.int16)).max(-1)
+            self._cache[key] = ctl_blobs(d <= tol, min_n=min_n, img=self._cur, static=self._static)
+        if len(self.seen) < 12:
+            self.seen[('find', key[1], key[2])] = self._cache[key]
+        return list(self._cache[key])
+
+    def find_any(self, rgbs, tol=CTL_TOL, min_n=1):
+        cols = tuple(tuple(int(v) for v in list(c)[:3]) for c in rgbs)
+        key = ('fa', cols, int(tol), int(min_n))
+        if key not in self._cache:
+            mask = _np.zeros(self._cur.shape[:2], dtype=bool)
+            for c in cols:
+                mask |= _np.abs(self._cur - _np.array(c, dtype=_np.int16)).max(-1) <= tol
+            self._cache[key] = ctl_blobs(mask, min_n=min_n, img=self._cur, static=self._static)
+        if len(self.seen) < 12 and cols:
+            self.seen[('find_any', cols[0], key[2])] = self._cache[key]
+        return list(self._cache[key])
+
+    def moving(self, tol=CTL_TOL, min_n=1):
+        key = ('m', int(tol), int(min_n))
+        if key not in self._cache:
+            if self._prev is None or self._prev.shape != self._cur.shape:
+                self._cache[key] = []
+            else:
+                self._cache[key] = ctl_blobs(
+                    ctl_motion_mask(self._cur, self._prev, tol),
+                    min_n=min_n, img=self._cur, static=self._static,
+                )
+        if len(self.seen) < 12:
+            self.seen[('moving', key[1])] = self._cache[key]
+        return list(self._cache[key])
+
+    def me(self):
+        if 'me' not in self._cache:
+            self._cache['me'] = self._tracker.me() if self._tracker is not None else None
+        if len(self.seen) < 12:
+            b = self._cache['me']
+            self.seen[('me',)] = [b] if b is not None else []
+        return self._cache['me']
+
+    @staticmethod
+    def _xy(a):
+        if isinstance(a, Blob):
+            return (float(a.x), float(a.y))
+        if isinstance(a, dict):
+            return (float(a['x']), float(a['y']))
+        return (float(a[0]), float(a[1]))
+
+    def dist(self, a, b):
+        (ax, ay), (bx, by) = self._xy(a), self._xy(b)
+        return _math.hypot(ax - bx, ay - by)
+
+    def nearest(self, blobs, x, y=None):
+        p = self._xy(x) if y is None else (float(x), float(y))
+        blobs = [b for b in (blobs or []) if isinstance(b, Blob)]
+        return min(blobs, key=lambda b: (b.x - p[0]) ** 2 + (b.y - p[1]) ** 2) if blobs else None
+
+    def lead(self, blob, seconds=0.2):
+        return lead(self, blob, seconds)
+
+    def vel(self, blob):
+        return self._tracker.vel_of(blob) if self._tracker is not None else (0.0, 0.0)
+
+    def projectiles(self, min_speed=28.0, max_size=90):
+        key = ('proj', float(min_speed), int(max_size))
+        if key in self._cache:
+            return list(self._cache[key])
+        me_b = self.me()
+        out = []
+        if self._tracker is not None:
+            for tr in self._tracker.tracks:
+                if tr['seen'] != self._tracker.t:
+                    continue
+                b = tr['blob']
+                if b.static or max(b.w, b.h) > max_size:
+                    continue
+                if me_b is not None and _math.hypot(b.x - me_b.x, b.y - me_b.y) < 15:
+                    continue
+                v = tr.get('velocity') or tr.get('sample_velocity')
+                if v and _math.hypot(v[0], v[1]) >= min_speed:
+                    out.append(b)
+        if not out:
+            for b in self.moving(min_n=1):
+                if b.static or max(b.w, b.h) > max_size:
+                    continue
+                if me_b is not None and _math.hypot(b.x - me_b.x, b.y - me_b.y) < 15:
+                    continue
+                out.append(b)
+        if me_b is not None:
+            out.sort(key=lambda b: (b.x - me_b.x) ** 2 + (b.y - me_b.y) ** 2)
+        self._cache[key] = out
+        return list(out)
+
+    def danger(self, x=None, y=None):
+        if x is None:
+            me_b = self.me()
+            px, py = (me_b.x, me_b.y) if me_b is not None else (500.0, 500.0)
+        else:
+            px, py = self._xy(x) if y is None else (float(x), float(y))
+        projs = self.projectiles()
+        return self.nearest(projs, px, py)
+
+    def lane_center(self, y=650, band=45):
+        h, w, _ = self._cur.shape
+        cy = int(_clamp(round(y * (h - 1) / 999), 0, h - 1))
+        bh = max(2, int(round(band * h / 1000)))
+        y0, y1 = max(0, cy - bh), min(h, cy + bh + 1)
+        strip = self._cur[y0:y1]
+        # Background color from median of left/right borders in this strip
+        edge = _np.concatenate([strip[:, :max(2, w // 12)].reshape(-1, 3),
+                                strip[:, -max(2, w // 12):].reshape(-1, 3)], axis=0)
+        bg = _np.median(edge, axis=0)
+        diff = _np.abs(strip - bg).max(axis=2) > 28
+        cols = diff.mean(axis=0)
+        xs = _np.where(cols > 0.15)[0]
+        if len(xs) < 2:
+            return None
+        return int(round(float(xs.mean()) * 999 / max(1, w - 1)))
+
+    def density(self, rgb, x0=0, y0=0, x1=999, y1=999, tol=CTL_TOL):
+        h, w, _ = self._cur.shape
+        px0 = int(_clamp(round(min(x0, x1) * (w - 1) / 999), 0, w - 1))
+        px1 = int(_clamp(round(max(x0, x1) * (w - 1) / 999), px0 + 1, w))
+        py0 = int(_clamp(round(min(y0, y1) * (h - 1) / 999), 0, h - 1))
+        py1 = int(_clamp(round(max(y0, y1) * (h - 1) / 999), py0 + 1, h))
+        patch = self._cur[py0:py1, px0:px1]
+        col = _np.array(list(rgb)[:3], dtype=_np.int16)
+        return float((_np.abs(patch - col).max(-1) <= tol).mean())
+
+    def template(self, x, y, w=48, h=48):
+        ih, iw, _ = self._cur.shape
+        pw = max(4, int(round(w * iw / 1000)))
+        ph = max(4, int(round(h * ih / 1000)))
+        tkey = f'__tpl_{int(x)}_{int(y)}_{int(w)}_{int(h)}'
+        if tkey not in self.mem:
+            cx = int(_clamp(round(x * (iw - 1) / 999), pw // 2, max(pw // 2, iw - pw // 2 - 1)))
+            cy = int(_clamp(round(y * (ih - 1) / 999), ph // 2, max(ph // 2, ih - ph // 2 - 1)))
+            patch = self._cur[cy - ph // 2:cy + (ph - ph // 2), cx - pw // 2:cx + (pw - pw // 2)]
+            self.mem[tkey] = patch.copy()
+            return Blob(int(x), int(y), int(w), int(h), int(pw * ph), patch.mean(axis=(0, 1)))
+        tpl = self.mem[tkey]
+        th, tw, _ = tpl.shape
+        if th >= ih or tw >= iw:
+            return None
+        step = max(2, min(th, tw) // 3)
+        best_err, best_xy = 1e9, None
+        cur2 = self._cur[::2, ::2] if (th >= 6 and tw >= 6) else self._cur
+        tpl2 = tpl[::2, ::2] if (th >= 6 and tw >= 6) else tpl
+        th2, tw2 = tpl2.shape[:2]
+        ih2, iw2 = cur2.shape[:2]
+        scale = 2 if (th >= 6 and tw >= 6) else 1
+        step2 = max(1, step // scale)
+        for sy in range(0, ih2 - th2 + 1, step2):
+            for sx in range(0, iw2 - tw2 + 1, step2):
+                err = float(_np.abs(cur2[sy:sy + th2, sx:sx + tw2] - tpl2).mean())
+                if err < best_err:
+                    best_err, best_xy = err, (sx * scale, sy * scale)
+        if best_xy is None or best_err > 54.0:
+            return None
+        bx0, by0 = best_xy
+        best_err = 1e9
+        pad = step + 1
+        for sy in range(max(0, by0 - pad), min(ih - th + 1, by0 + pad + 1)):
+            for sx in range(max(0, bx0 - pad), min(iw - tw + 1, bx0 + pad + 1)):
+                err = float(_np.abs(self._cur[sy:sy + th, sx:sx + tw] - tpl).mean())
+                if err < best_err:
+                    best_err, best_xy = err, (sx, sy)
+        if best_err > 48.0:
+            return None
+        sx, sy = best_xy
+        cx = int(round((sx + tw / 2.0) * 999 / max(1, iw - 1)))
+        cy = int(round((sy + th / 2.0) * 999 / max(1, ih - 1)))
+        return Blob(cx, cy, int(w), int(h), int(tw * th), tpl.mean(axis=(0, 1)))
+
+    def pixel(self, x, y):
+        h, w, _ = self._cur.shape
+        px = int(min(w - 1, max(0, x * w / 1000.0)))
+        py = int(min(h - 1, max(0, y * h / 1000.0)))
+        return tuple(int(v) for v in self._cur[py, px])
+
+
+class _Budget(Exception):
+    pass
+
+
+def _limited(fn, args, max_lines=CTL_MAX_LINES):
+    left = [max_lines]
+
+    def tracer(frame, event, arg):
+        if frame.f_code.co_filename != _CTL_FILE_P:
+            return None
+        if event == 'line':
+            left[0] -= 1
+            if left[0] < 0:
+                raise _Budget('too many steps (a loop that does not end?)')
+        return tracer
+    old = _sys.gettrace()
+    _sys.settrace(tracer)
+    try:
+        return fn(*args)
+    finally:
+        _sys.settrace(old)
+
+
+def ctl_source(text):
+    t = text.strip()
+    in_fence = '```' in t
+    if in_fence:
+        parts = t.split('```')
+        if len(parts) >= 2:
+            t = parts[1]
+            if re.match(r'^(python|py)\b', t.lstrip(), re.I):
+                t = re.sub(r'^\s*(?:python|py)\b', '', t, count=1, flags=re.I)
+    lines = [l.rstrip() for l in t.splitlines()]
+    ctrl_idx = next((i for i, l in enumerate(lines) if l.lstrip().startswith('def control')), None)
+    if ctrl_idx is None:
+        return ''
+    if in_fence:
+        start = next((i for i, l in enumerate(lines[:ctrl_idx + 1]) if l.strip()), ctrl_idx)
+    else:
+        start = ctrl_idx
+        while start > 0 and (not lines[start - 1].strip()
+                             or re.match(r'^([A-Za-z_][A-Za-z0-9_]*\s*=|def\s+\w+|\s+|#)', lines[start - 1])):
+            if not re.match(r'^([A-Za-z_][A-Za-z0-9_]*\s*=|def\s+\w+|#)', lines[start - 1]):
+                if start < 2 or not lines[start - 1].startswith((' ', '\t')):
+                    break
+            start -= 1
+    end = next((i for i in range(ctrl_idx + 1, len(lines)) if _FIELD.match(lines[i])), len(lines))
+    body = lines[start:end]
+    lead_i = min((len(l) - len(l.lstrip()) for l in body if l.strip()), default=0)
+    body = [l[lead_i:] for l in body]
+    while body and not body[-1].strip():
+        body.pop()
+    for cut in range(min(12, len(body))):
+        src = '\n'.join(body[:len(body) - cut]).rstrip()
+        try:
+            _ast.parse(src)
+            return src
+        except SyntaxError:
+            continue
+    return '\n'.join(body)
+
+
+def ctl_compile(src):
+    if not src or 'def control' not in src:
+        return None, 'no def control(s)'
+    src = '\n'.join(l for l in src.splitlines() if not _IMPORT_OK.match(l) and not l.lstrip().startswith('#'))
+    if len(src) > CTL_SRC_MAX:
+        return None, f'too long ({len(src)} characters)'
+    try:
+        tree = _ast.parse(src)
+    except SyntaxError as e:
+        return None, f'syntax error line {e.lineno}: {e.msg}'
+    for node in _ast.walk(tree):
+        if isinstance(node, _BAD_NODES):
+            return None, f'{type(node).__name__} is not allowed'
+        if isinstance(node, _ast.Attribute) and node.attr.startswith('_'):
+            return None, f'attribute {node.attr} is not allowed'
+        if isinstance(node, _ast.Name) and (node.id in _BAD_NAMES or node.id.startswith('__')):
+            return None, f'{node.id} is not allowed'
+    g = dict(_MATH_NAMES)
+    g.update({'__builtins__': _SAFE_BUILTINS, 'math': _math, 'random': _random, 'Point': _make_point, 'Blob': Blob})
+    try:
+        _limited(exec, (compile(tree, _CTL_FILE_P, 'exec'), g), 5000)
+    except BaseException as e:
+        return None, f'{type(e).__name__}: {str(e)[:80]}'
+    fn = g.get('control')
+    if not callable(fn):
+        return None, 'no def control(s)'
+    return fn, ''
+
+
+class Controller:
+    def __init__(self, fn, src, el):
+        self.fn, self.src = fn, src
+        self.t0 = self.renewed = el
+        self.mem, self.n, self.errors, self.still = {}, 0, 0, 0
+        self.last, self.last_t, self.err, self.on, self.stopped = '', -1e9, '', True, ''
+        self.stop_t = -1e9
+        self.trace = _collections.deque(maxlen=CTL_TRACE)
+        self.last_seen = {}
+
+    def call(self, cur, prev, el, tracker=None):
+        s = CtlState(cur, prev, self.mem, el - self.t0, self.n, self.last, tracker)
+        t0 = time.perf_counter()
+        why = ''
+        try:
+            out = _limited(self.fn, (s,))
+        except BaseException as e:
+            out, why = None, f'{type(e).__name__}: {str(e)[:100]}'
+        dt = time.perf_counter() - t0
+        self.n += 1
+        if not why and dt > CTL_SLOW_S:
+            why = f'too slow ({dt * 1000:.0f} ms)'
+        if not why and out is not None and not isinstance(out, str):
+            why = f'returned {type(out).__name__}, expected str'
+        self.last_seen = s.seen
+        if why:
+            self.errors += 1
+            self.err = why
+            self.trace.append(('(error)', s.seen))
+            return None, why
+        text = '' if out is None else out.strip()
+        self.trace.append((text or '(keep)', s.seen))
+        return text, ''
+
+    def status(self, el):
+        state = f'RUNNING ({self.n} calls, {el - self.t0:.0f} s)' if self.on else f'STOPPED ({self.stopped})'
+        lines = [state]
+        for cmd, seen in self.trace:
+            parts = []
+            for k, bs in seen.items():
+                if k[0] == 'find':
+                    parts.append(f'find{k[1]} -> {len(bs)}' + (f' {bs[0]!r}' if bs else ''))
+                elif k[0] == 'find_any':
+                    parts.append(f'find_any({k[1]}..) -> {len(bs)}' + (f' {bs[0]!r}' if bs else ''))
+                elif k[0] == 'moving':
+                    parts.append(f'moving -> {len(bs)}' + (f' {bs[0]!r}' if bs else ''))
+                elif k[0] == 'me':
+                    parts.append(f'me -> {bs[0]!r}' if bs else 'me -> None')
+            lines.append('  ' + ' | '.join(parts) + f'  => {cmd}')
+        return '\n'.join(lines)
+
+
+def ctl_trial(fn, src, samples, tracker):
+    if not samples:
+        return ''
+    shadow = Controller(fn, src, samples[0][0])
+    prev = None
+    error = ''
+    for t, view in samples:
+        text, error = shadow.call(view, prev, t, tracker)
+        if text and not text.upper().startswith('DONE') and not parse_program(text):
+            error = 'unreadable command ' + text[:60]
+        if error:
+            shadow = Controller(fn, src, t)
+        elif text:
+            shadow.last = text
+        prev = view
+    return error
+
+
+# ---- Prompts ------------------------------------------------------------------------------------------
+COMMANDS = '''Commands (coordinates are on a 0-999 grid over the screenshot: x 0=left..999=right, y 0=top..999=bottom; the faint magenta lines and labels mark every 100 units; MS = milliseconds):
+  click X Y               left click
+  rclick X Y              right click
+  clicks X Y N            N fast left clicks on one spot (N up to 40, about 16 per second)
+  move X Y [MS]           move the pointer there (hover / aim), then wait MS
+  drag X1 Y1 X2 Y2        press at X1 Y1, drag to X2 Y2, release
+  scroll X Y DY           turn mouse wheel at X Y (DY>0 down, DY<0 up, e.g. 300 or -300)
+  tap KEY [N]             press KEY once (or N times)
+  hold KEYS [MS]          hold keys together for MS, join keys with + (example: hold ArrowRight+Space 400)
+  hold KEYS+Mouse X Y [MS]  also hold the left mouse button with the pointer at X Y (aim and fire)
+  wait MS                 do nothing
+  clear                   clear pre-filled text in a focused input field (use before type)
+  type TEXT               type letters
+Keys: single characters (w a s d r 1 2 3 ...) or ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift Tab Backspace.
+Chain commands with ";" to make a short program that runs in order, e.g.
+  hold ArrowRight 500; hold ArrowRight+ArrowUp 300; hold ArrowRight
+  clicks 480 520 15; click 850 200
+  hold w+Mouse 610 340 600; hold d+Mouse 650 330
+Your program runs to its end (up to 1.5 s) before you are asked again; a final hold without MS keeps going until your next reply, about half a second later. So in fast action games write short programs (0.3-0.8 s) that end with an open hold; write a whole combo (move then jump, click then buy) when you need one; never pad with long waits.
+In grid, puzzle and turn-based games each tap is one move and holding a key usually moves only once: use tap KEY N there.'''
+
+CTL_COACH = """
+Fast real-time games (shooters, dodging, racing / steering, paddle and ball, runners, flyers): your replies come every few seconds and the player's every half second, too slow to react. There, write CODE: a Python controller that runs every 0.2 s between replies and plays from the pixels. control(s) returns one line of commands (as above, 0-999 grid), '' to keep the current input, or 'DONE' to hand back. Return the whole input state every call, keys, pointer and fire together (hold ArrowLeft+Space; hold w+Mouse 610 340; wait 100 releases everything).
+  s.me() -> the player once its motion has followed your movement keys (COLOURS says so); None while unsure: then find it by colour
+  s.find((r, g, b), tol=35) -> blobs of that colour, largest first; blob.x, blob.y, blob.w, blob.h, blob.n, blob.rgb, blob.static
+  s.find_any([(r, g, b), ...], tol=35) -> blobs matching any colour in the list (multi-colour sprites/hazards)
+  s.moving() -> blobs that changed since the last call;  s.vel(blob) -> (vx, vy) in grid/sec
+  s.projectiles() -> fast non-static moving blobs (bullets/hazards);  s.danger(x, y) -> nearest hazard
+  s.lane_center(y=650) -> horizontal center (0-999) of road/track/line at row y, or None
+  s.density(rgb, x0, y0, x1, y1, tol=35) -> pixel share (0..1) of rgb in box;  s.template(x, y, w=48, h=48) -> textured sprite track
+  s.nearest(blobs, x, y) -> closest blob or None;  s.lead(blob, 0.2) -> predicted (x, y) ahead;  s.dist(a, b);  s.mem;  s.t;  math, random
+Use s.me() when COLOURS names the player, else its colour; skip static blobs for enemies/targets. Take colours from COLOURS (tol 30-60). No imports, no while loops, no comments; keep it short. CONTROLLER shows what s.find / s.moving found and commands sent: fix colours that find nothing or wrong objects.
+CODE: keep keeps the running controller (or resumes it), CODE: none stops it. Menus, puzzles, idle/clicker/management: CODE: none (2048-like merge puzzles are the exception)."""
+
+_TB_TIP = """
+TURN-BASED / GRID GAMES: read the HUD first (battery, energy, steps, health, floor, score) and plan a route to the goal, exit or pickup before moving. Never walk into walls, and never repeat a move that changed nothing."""
+
+SYSTEM_ACT = """You are playing a browser game from its live screenshots and your coach's notes.
+""" + COMMANDS + """
+A green crosshair marks your current pointer; a yellow arrow marks your last drag (if any).
+Read your coach's NOTES and LESSONS first; follow the tactic in PLAN. Always reply with a valid command line (or a short ";" program), never explanations or refusal.""" + _TB_TIP
+
+SYSTEM_PLAN = """You are the coach for an AI playing a browser game from its screenshots. The fast player has the game brief, the latest frame and your NOTES; it moves several times a second while you think, so keep your PLAN concrete, spatial (0-999 coordinates) and actionable.
+""" + COMMANDS + CTL_COACH + """
+MODE says who plays between your replies.
+- live: the game moves on its own (action, shooters, racing, platformers, rhythm, idle/clickers, tower defence during waves, 2048/falling-block games): the fast actor follows your PLAN continuously.
+- turns: nothing on screen changes until an input is made (puzzles, board/card games, turn-based grid/strategy, aiming/golf shots): ONLY your ACT runs, once, and the fast actor pauses while you think on the settled board! Use ACT with exact coordinates or taps; chain moves with ";" only when sure.
+
+This is one conversation for the whole game. Build on what you established; change it where screenshots contradict it.
+Reply in exactly this format, one short line each:
+SCREEN: what is on screen now
+SCORE: the current score, money or level shown (do NOT report high/best banners), or ?
+LEARNED: rules/facts established so far and what your last inputs actually did
+REFLECT: if a run just ended or score stalled, one short rule to fix in the next try, else none
+PLAN: best concrete tactic for the next 30 seconds (where to click, which keys, what to avoid)
+MODE: live or turns
+ACT: one line of commands to run now
+CODE: none, keep, or a complete def control(s): block in ```python ... ```""" + _TB_TIP
+
+SYSTEM_REPAIR = """Repair a rejected or errored Python controller `def control(s):` for this live browser game.
+It runs every 0.2s on the 0-999 grid. Fix ONLY the error/bug while keeping the game tactic aligned with the screenshot.
+Constraints: no imports, no while/try/with, no underscore attributes, <=25 lines, return one command line (like 'hold ArrowRight', 'hold w+Mouse 400 300', '') or 'DONE'.
+Available `s` methods: s.me(), s.find((r,g,b), tol=35), s.find_any([(r,g,b),...]), s.moving(), s.projectiles(), s.danger(), s.lane_center(y=650), s.density(rgb,x0,y0,x1,y1), s.template(x,y), s.nearest(blobs,x,y), s.lead(blob,0.2), s.vel(blob), s.dist(a,b), s.pixel(x,y), s.mem (dict), s.t (float).
+Reply in exactly this format:
+SCREEN: brief screen summary
+SCORE: current score or ?
+LEARNED: what the error was and how you fixed it
+PLAN: brief tactic
+MODE: live
+ACT: immediate fallback command
+CODE: ```python
+def control(s):
+    ...
+```"""
+
+
+# ---- Main Generalist Agent ----------------------------------------------------------------------------
+def _turn_based(info):
+    brief = str(info.get('description', '')) + ' ' + str(info.get('controls', ''))
+    return bool(re.search(r'\bturn[- ]based\b|\bone (?:grid )?step per press\b', brief, re.I))
+
+
+class ApexAgent:
+    def __init__(self, manager_getter, coach_pool_getter=None):
+        self._get_manager = manager_getter
+        self._get_coach_pool = coach_pool_getter
+        self.game_epoch = 0
+        self.last_elapsed = float('inf')
+        self.desc = None
+        self.table = ToolTable([])
+        self._tools_id = None
+        self.last_action = 'none'
+        self.thought_s = 0.0
+        self._new_game()
+
+    def _new_game(self):
+        self.game_epoch += 1
+        self.steps = 0
+        self.notes = ''
+        self.journal = []
+        self.scores = deque(maxlen=16)
+        self.num_scores = deque(maxlen=24)
+        self.score_best = None
+        self.score_last = None
+        self.score_up_t = 0.0
+        self.score_flat = 0
+        self.reflections = deque(maxlen=REFLECT_KEEP)
+        self.reflect_dirty = False
+        self.log = deque(maxlen=24)
+        self.run_entry = None
+        self.next_entry = None
+        self.frames = deque(maxlen=40)
+        self.prev_small = None
+        self.win_active = 0.0
+        self.frozen = 0
+        self.static_idle_streak = 0
+        self.lat_est = 0.45
+        self.commit_until = 0.0
+        self.last_prog_s = 0.0
+        self.pointer = None
+        self.pointer_moved = False
+        self.last_drag_999 = None
+        self.last_tool = None
+        self.seq_refusals = 0
+        self.use_sequence = True
+        self.noop = {}
+        self.unstick_i = 0
+        self.mode = 'init'
+        self.pending_plan = None
+        self.plan_t = None
+        self.convo = CoachConvo()
+        self.coach_reply_can_act = True
+        self.big_before = None
+        self.turn_hold = False
+        self.turn_ops = None
+        self.turn_t = 0.0
+        self.turn_until = None
+        self.turn_still = 0
+        self.turn_moves = 0
+        self.turn_live = 0.0
+        self.turn_live_prev = 0.0
+        self.is_deliberate_turn = False
+        self._wait_coach_since = None
+        self.fresh_coach_move = None
+        self.coach_request_skey = None
+        self.last_stall_frame_at = -1e9
+        self.full = False
+        self.union = None
+        self.box = self.fbox = None
+        self.view_box = None
+        self.ctl = None
+        self.ctl_cur = self.ctl_prev = None
+        self.ctl_note = ''
+        self.ctl_events = []
+        self.ctl_track = CtlTracker()
+        self.ctl_vnow = None
+        self.ctl_samples = deque(maxlen=3)
+        self.scene_pre_small = None
+        self.repair_due = None
+        self.last_repair_t = -1e9
+        self.request_type = None
+        self.expected_epoch = self.game_epoch
+
+    def reset_game(self):
+        self.last_elapsed = float('inf')
+        self._new_game()
+
+    def observe_only(self, obs, tools):
+        """Update internal frames/crop/state when an external opener runs, so Coach/Actor stay warm."""
+        el = float(getattr(obs, 'elapsed_s', 0.0) or 0.0)
+        info = getattr(obs, 'info', None) or {}
+        desc = str(info.get('description', ''))
+        if el < self.last_elapsed - 0.5 or (self.desc is not None and desc != self.desc):
+            self._new_game()
+        self.desc = desc
+        self.last_elapsed = el
+        if id(tools) != self._tools_id:
+            self.table, self._tools_id = ToolTable(tools), id(tools)
+        frame = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        W = int(info.get('width') or frame.size[0])
+        H = int(info.get('height') or frame.size[1])
+        small = _small(frame)
+        self.prev_small = small
+        self._update_crop(frame, W, H)
+        self.frames.append((el, obs.image))
+        self.ctl_vnow = ctl_view(frame, self.fbox)
+        self.ctl_samples.append((el, self.ctl_vnow))
+        self.ctl_track.update(self.ctl_vnow, el, None, scene_change=False)
+        self.steps += 1
+        # Kick off the initial background coach right away even during early opening probe!
+        mgr = self._get_manager()
+        pool = self._get_coach_pool() if self._get_coach_pool else None
+        if mgr and mgr.ready() and pool and self.plan_t is None and self.pending_plan is None and pool.available():
+            self.coach_reply_can_act = True
+            self.coach_request_skey = _screen_key(small)
+            req = self._plan_request(info, el, None, deep=True)
+            fut = pool.start(req, mgr)
+            if fut is not None:
+                self.pending_plan = (fut, self.game_epoch, 'plan')
+                self.plan_t = el
+
+    def step(self, obs, tools):
+        t0 = time.time()
+        mgr = self._get_manager()
+        pad = mgr.timing['ACT_SECONDS'] if mgr else 0.25
+        try:
+            action, pad = self._step(obs, tools)
+        except Exception as e:
+            print('agent error:', repr(e)[:300])
+            action = Action('skip')
+        self.thought_s = time.time() - t0
+        time.sleep(max(0.0, pad - self.thought_s))
+        return action
+
+    def _step(self, obs, tools):
+        mgr = self._get_manager()
+        el = float(getattr(obs, 'elapsed_s', 0.0) or 0.0)
+        info = getattr(obs, 'info', None) or {}
+        desc = str(info.get('description', ''))
+        receipt = getattr(obs, 'last_action', None) or {}
+        restarted = any(d.get('code') in ('reload', 'relaunch') for d in (receipt.get('dropped') or []))
+        if restarted or el < self.last_elapsed - 0.5 or (self.desc is not None and desc != self.desc):
+            self._new_game()
+        self.desc = desc
+        self.last_elapsed = el
+        if id(tools) != self._tools_id:
+            self.table, self._tools_id = ToolTable(tools), id(tools)
+
+        frame = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        W = int(info.get('width') or frame.size[0])
+        H = int(info.get('height') or frame.size[1])
+
+        small = _small(frame)
+        delta = 1.0 if self.prev_small is None else float(np.abs(small - self.prev_small).mean())
+        _pre_small = self.prev_small
+        motion = 0.0
+        recent = list(getattr(obs, 'frames', None) or [])
+        if len(recent) >= 2:
+            a, b = _jpeg_of(recent[0]), _jpeg_of(recent[-1])
+            if a and b:
+                motion = float(np.abs(_small(Image.open(io.BytesIO(b))) - _small(Image.open(io.BytesIO(a)))).mean())
+        active = max(delta, motion) if self.prev_small is not None else 1.0
+
+        if self.run_entry is not None and self.prev_small is not None:
+            e = self.run_entry
+            e['change'] = max(e['change'] or 0.0, delta)
+            e['active'] = max(e['active'], active)
+        ran = self.run_entry
+        if self.next_entry is not None:
+            self._finish(self.run_entry)
+            self.run_entry, self.next_entry = self.next_entry, None
+            self.lat_est = _clamp(0.7 * self.lat_est + 0.3 * (el - self.run_entry['t']), 0.2, 1.5)
+            self.commit_until = el + self.run_entry['commit']
+
+        self.win_active = max(self.win_active, active)
+        self.turn_still = self.turn_still + 1 if active < FROZEN_EPS else 0
+        if active < FROZEN_EPS and (ran is None or el > self.commit_until + 0.1):
+            self.static_idle_streak += 1
+        elif active >= FROZEN_EPS:
+            self.static_idle_streak = 0
+        self.prev_small = small
+        skey = _screen_key(small)
+
+        refused = _refusal(receipt)
+        if refused and self.last_tool == 'sequence':
+            self.seq_refusals += 1
+            if self.seq_refusals >= 3:
+                self.use_sequence = False
+        elif self.last_tool == 'sequence':
+            self.seq_refusals = 0
+
+        self._update_crop(frame, W, H)
+        if (OURS_CTL_RESUME and delta > BIG_CHANGE and _pre_small is not None
+                and self.ctl is not None and self.ctl.on):
+            self.scene_pre_small = _pre_small
+        if delta > BIG_CHANGE:
+            self.coach_reply_can_act = False
+            self.fresh_coach_move = None
+            if self.frames and self.steps > 2:
+                self.big_before = (self.frames[-1][0], self.frames[-1][1], el)
+        self.frames.append((el, obs.image))
+
+        try:
+            held = ran['cmd'] if ran is not None and el - ran['t'] < 2.0 else None
+            self.ctl_vnow = ctl_view(frame, self.fbox)
+            self.ctl_samples.append((el, self.ctl_vnow))
+            self.ctl_track.update(self.ctl_vnow, el, held, scene_change=delta > BIG_CHANGE)
+        except Exception as e:
+            print('ctl tracker error:', repr(e)[:160])
+            self.ctl_vnow = None
+        self.steps += 1
+
+        if not mgr or not mgr.ready():
+            self.mode = 'no-model'
+            ops = parse_program(UNSTICK[self.unstick_i % len(UNSTICK)])
+            self.unstick_i += 1
+            return self._send(ops, W, H, el, None), 1.0
+
+        # Auto-resume controller paused by transient flash/shake
+        if (OURS_CTL_RESUME and self.ctl is not None and not self.ctl.on
+                and self.ctl.stopped == 'scene change' and self.scene_pre_small is not None
+                and 0.4 <= el - self.ctl.stop_t <= 10.0 and delta <= BIG_CHANGE
+                and not self.turn_hold
+                and float(np.abs(small - self.scene_pre_small).mean()) < 0.5 * BIG_CHANGE):
+            self.ctl.on = True
+            self.ctl.still = 0
+            self.ctl.renewed = max(self.ctl.renewed, el - CTL_MAX_S + 10.0)
+            self.ctl_cur = self.ctl_prev = None
+            self.scene_pre_small = None
+            self.ctl_events.append(f'auto-resume {el:.1f}s (game area returned)')
+
+        pool = self._get_coach_pool() if self._get_coach_pool else None
+
+        # Collect finished coach or repair reply
+        if self.pending_plan is not None:
+            fut, fut_epoch, kind = self.pending_plan
+            if fut.done():
+                try:
+                    advice = fut.result()
+                except Exception as e:
+                    print('coach error:', repr(e)[:200])
+                    advice = ''
+                self.pending_plan = None
+                if fut_epoch == self.game_epoch and advice and self.plan_t is not None and el - self.plan_t <= COACH_STALE_S:
+                    self._read_advice(advice, self.plan_t, allow_actions=self.coach_reply_can_act, info=info)
+                    if kind == 'plan' and self.repair_due is None:
+                        latest = self.ctl_events[-1] if self.ctl_events else ''
+                        if latest.startswith('reject ') and el - self.last_repair_t >= REPAIR_COOLDOWN_S:
+                            self.repair_due = (el, latest)
+
+        # Schedule repair or plan
+        since = None if self.plan_t is None else el - self.plan_t
+        if self.repair_due is not None and self.pending_plan is None and pool and pool.available():
+            r_el, r_err = self.repair_due
+            self.repair_due = None
+            if el - r_el <= 8.0 and not self.turn_hold and not refused:
+                self.last_repair_t = el
+                self.coach_reply_can_act = True
+                self.coach_request_skey = skey
+                req = self._repair_request(info, el, r_err)
+                fut = pool.start(req, mgr)
+                if fut is not None:
+                    self.pending_plan = (fut, self.game_epoch, 'repair')
+                    self.plan_t = el
+
+        plan_every = CTL_PLAN_EVERY_S if (self.ctl is not None and self.ctl.on) else mgr.timing['PLAN_EVERY_S']
+        plan_gap = mgr.timing['PLAN_MIN_GAP_S']
+        stagnant = (OURS_STAGNATION and not self.turn_hold and self.score_last is not None
+                    and self.score_flat >= STAGNANT_N and el - self.score_up_t >= STAGNANT_S)
+        need_plan = (
+            since is None
+            or since >= plan_every
+            or (self.frozen >= 3 and since >= plan_gap)
+            or (delta > BIG_CHANGE and since >= plan_gap)
+            or (self._looping() and since >= plan_gap)
+            or (stagnant and since >= plan_gap + 4.0)
+        )
+        if self.turn_hold and not (self.ctl is not None and self.ctl.on):
+            need_plan = (
+                self.turn_ops is None
+                and self.turn_until is not None
+                and el >= self.turn_until
+                and (self.turn_still >= 3 or el >= self.turn_until + TURN_SETTLE_MAX_S)
+            )
+        if need_plan and self.pending_plan is None and pool and pool.available():
+            deep = (
+                since is None or delta > BIG_CHANGE or self.big_before is not None
+                or stagnant or self.frozen >= 3 or not self.ctl or not self.ctl.on
+            )
+            self.coach_reply_can_act = True
+            self.coach_request_skey = skey
+            req = self._plan_request(info, el, refused, deep=deep)
+            fut = pool.start(req, mgr)
+            if fut is not None:
+                self.pending_plan = (fut, self.game_epoch, 'plan')
+                self.plan_t = el
+
+        # 1. Closed-loop 20 FPS controller
+        if self.ctl is not None and self.ctl.on:
+            res = self._ctl_step(frame, el, delta, refused, W, H, skey)
+            if res is not None:
+                return res
+
+        # 2. Turns mode (both mouse turns and true static keyboard puzzles!)
+        if self.turn_hold and not (self.ctl is not None and self.ctl.on):
+            stalled = self.turn_until is not None and el > self.turn_until + 3.0 and not _turn_based(info)
+            if stalled or el - self.turn_t > COACH_STALE_S + 15.0:
+                self.is_deliberate_turn = False
+                self.turn_hold, self.turn_ops = False, None
+                self._wait_coach_since = None
+            elif self.turn_ops:
+                ops, self.turn_ops = self.turn_ops, None
+                self.mode = 'turn'
+                self.turn_moves += 1
+                self._wait_coach_since = None
+                act = self._send(ops, W, H, el, skey)
+                self.turn_until = el + self.lat_est + self.last_prog_s + TURN_SETTLE_S
+                return act, 0.0
+            else:
+                if self.turn_until is not None and el >= self.turn_until + TURN_QUIET_S:
+                    self.turn_live = max(self.turn_live, active)
+                self.mode = 'turn-wait'
+                return Action('skip'), 0.0
+
+        # 3. Deliberate pause while coach thinks on a static turn-based game
+        if self.is_deliberate_turn and not refused and self.pending_plan is not None:
+            if self._wait_coach_since is None:
+                self._wait_coach_since = el
+            if el - self._wait_coach_since <= TURN_WAIT_MAX_S:
+                self.mode = 'wait_coach'
+                self.last_action = '[wait_coach] skip'
+                return Action('skip'), 0.25
+            self._wait_coach_since = None
+
+        # 4. Program commit window
+        if (self.run_entry is not None and el + self.lat_est < self.commit_until - 0.05
+                and delta <= BIG_CHANGE and not refused):
+            self.mode = 'commit'
+            return Action('skip'), 0.0
+
+        self.frozen = self.frozen + 1 if self.win_active < FROZEN_EPS else 0
+        self.win_active = 0.0
+
+        # 5. Pixel-verified Coach ACT rescue when Fast Actor is stalled/looping
+        if not refused and (self.frozen >= 3 or self._looping()) and self.fresh_coach_move is not None:
+            move_ops, move_skey = self.fresh_coach_move
+            self.fresh_coach_move = None
+            if move_skey == skey and fmt_program(move_ops) not in self.noop.get(skey, ()):
+                self.mode = 'coach_act'
+                return self._send(move_ops, W, H, el, skey), (0.25 if _turn_based(info) else mgr.timing['ACT_SECONDS'])
+
+        # 6. Unstick probes vs Fast Actor
+        if (self.frozen >= UNSTICK_AFTER and self.frozen % 2 == 0
+                and (coach_reads_menu(self.notes) or (self.frozen >= 48 and self.frozen % 8 == 0))):
+            self.mode = 'unstick'
+            text = UNSTICK[self.unstick_i % len(UNSTICK)]
+            self.unstick_i += 1
+        else:
+            self.mode = 'act'
+            ptr999 = self._pointer_999(W, H)
+            img = self._view(frame, pointer_999=ptr999, last_drag_999=self.last_drag_999)
+            static_p, dyn_p = self._act_prompt_split(info, el, refused, skey)
+            imgs, prompt = ([img], (static_p, dyn_p))
+            if OURS_STALL_FRAME:
+                imgs, prompt = self._stall_inputs(img, el, refused, static_p, dyn_p)
+            try:
+                text = mgr.generate(SYSTEM_ACT, imgs, prompt, '', mgr.timing['ACT_MAX_TOKENS'], 'line')
+            except Exception as e:
+                print('actor error:', repr(e)[:160])
+                text = ''
+
+        ops = parse_program(text) or _v7_rescue(text)
+        if self.mode == 'act' and not ops and self.frozen < 3:
+            good = self._last_good()
+            if good:
+                ops, self.mode = good, 'repeat'
+        return self._send(ops, W, H, el, skey), (0.25 if _turn_based(info) else mgr.timing['ACT_SECONDS'])
+
+    def _send(self, ops, W, H, el, skey):
+        comp = Compiler(W, H, self.table, self.pointer, self.box)
+        action = comp.compile(ops, self.use_sequence)
+        self.last_prog_s = comp.committed_ms / 1000.0
+        new_ptr = (comp.px, comp.py)
+        if self.pointer is not None and new_ptr != self.pointer:
+            self.pointer_moved = True
+        elif any(o['op'] in ('click', 'clicks', 'move', 'drag') for o in ops):
+            self.pointer_moved = True
+        self.pointer = new_ptr
+        if comp.last_drag_999 is not None:
+            self.last_drag_999 = comp.last_drag_999
+        self.last_tool = action.tool
+        cmd = fmt_program(ops) or 'skip'
+        self.last_action = f'[{self.mode}] {cmd}'
+        entry = {
+            't': el, 'cmd': cmd, 'change': None, 'active': 0.0,
+            'key': skey if ops else None,
+            'ops': ops if self.mode in ('act', 'repeat', 'coach_act') and ops else None,
+            'commit': min(comp.committed_ms / 1000.0, COMMIT_MAX_S) if action.tool == 'sequence' else 0.0,
+        }
+        self.log.append(entry)
+        self.next_entry = entry
+        return action
+
+    def _finish(self, e):
+        if e is not None and e['key'] and e['change'] is not None and e['active'] < FROZEN_EPS:
+            self.noop.setdefault(e['key'], set()).add(e['cmd'])
+
+    def _last_good(self):
+        for e in reversed(list(self.log)[-5:]):
+            if e['ops'] and e['change'] is not None and e['active'] >= FROZEN_EPS:
+                return e['ops']
+        return None
+
+    def _pointer_999(self, W, H):
+        if not self.pointer_moved or self.pointer is None:
+            return None
+        px, py = self.pointer
+        bx0, by0, bx1, by1 = self.box if self.box else (0, 0, W, H)
+        bw, bh = max(1, bx1 - bx0), max(1, by1 - by0)
+        if not (bx0 <= px <= bx1 and by0 <= py <= by1):
+            return None
+        return (
+            int(_clamp(round((px - bx0) * 999 / bw), 0, 999)),
+            int(_clamp(round((py - by0) * 999 / bh), 0, 999)),
+        )
+
+    def _update_crop(self, frame, W, H):
+        if not CROP or self.full:
+            self.box = self.fbox = None
+            return
+        b = content_box(frame)
+        if b is None:
+            self.full, self.box, self.fbox = True, None, None
+            return
+        u = self.union
+        self.union = b if u is None else (min(u[0], b[0]), min(u[1], b[1]), max(u[2], b[2]), max(u[3], b[3]))
+        fw, fh = frame.size
+        x0, y0, x1, y1 = self.union
+        x0, y0 = max(0.0, x0 - CROP_MARGIN * fw), max(0.0, y0 - CROP_MARGIN * fh)
+        x1, y1 = min(float(fw), x1 + CROP_MARGIN * fw), min(float(fh), y1 + CROP_MARGIN * fh)
+        if (x1 - x0 < CROP_MIN_SIDE * fw or y1 - y0 < CROP_MIN_SIDE * fh
+                or (x1 - x0) * (y1 - y0) > (1 - CROP_MIN_CUT) * fw * fh):
+            self.box = self.fbox = None
+            return
+        self.fbox = tuple(int(round(v)) for v in (x0, y0, x1, y1))
+        sx, sy = W / fw, H / fh
+        self.box = (int(round(x0 * sx)), int(round(y0 * sy)), int(round(x1 * sx)), int(round(y1 * sy)))
+
+    def _view(self, frame, pointer_999=None, last_drag_999=None):
+        im = frame.crop(self.fbox) if self.fbox else frame.copy()
+        side = max(im.size)
+        if side < UPSCALE_TO:
+            k = min(3, -(-UPSCALE_TO // side))
+            im = im.resize((im.size[0] * k, im.size[1] * k), Image.NEAREST)
+        im.thumbnail((IMG_SIDE, IMG_SIDE))
+        self.view_box = self.box
+        if GRID_OVERLAY:
+            im = grid_overlay(im)
+        if POINTER_OVERLAY and (pointer_999 is not None or last_drag_999 is not None):
+            im = draw_pointer_aids(im, pointer_999, last_drag_999)
+        return im
+
+    def _looping(self):
+        if len(self.log) < 4:
+            return False
+        last = list(self.log)[-4:]
+        same = len({e['cmd'] for e in last}) == 1
+        changes = [e['change'] for e in last if e['change'] is not None]
+        return same and bool(changes) and max(changes) < 0.02
+
+    def _brief(self, info):
+        parts = []
+        for key in ('title', 'genre'):
+            if info.get(key):
+                parts.append(f'{key.capitalize()}: {info[key]}')
+        parts.append(f"Brief: {info.get('description', '')}")
+        parts.append(f"Controls: {info.get('controls', '')}")
+        controls = str(info.get('controls', '')).lower()
+        if not _turn_based(info) and 'arrow keys' in controls and not re.search(r'mouse|click|drag|pointer|hover|cursor|touch|aim|scroll', controls):
+            parts.append('Keyboard game. Do not click. Use the stated start key only on a menu. During play choose ArrowLeft, ArrowRight, ArrowUp or ArrowDown based on the visible objective.')
+        th = self.table.capability_hint()
+        if th:
+            parts.append(th)
+        return '\n'.join(parts)
+
+    def _log_text(self, n):
+        rows = []
+        for e in list(self.log)[-n:]:
+            ch = 'not seen yet' if e['change'] is None else f"{100 * e['change']:.1f}%"
+            rows.append(f"  t={e['t']:.0f}s: {e['cmd'][:90]} -> screen change while it ran: {ch}")
+        return '\n'.join(rows) if rows else '  (none yet)'
+
+    def _warnings(self, refused, skey):
+        w = []
+        if refused:
+            w.append(f'The game refused your previous input: {refused}')
+        if self.frozen >= 3:
+            w.append(f'The screen has not changed for {self.frozen} replies: try something different '
+                     '(click a visible button, Enter, Space, digit keys 1-9, other arrows).')
+        if self._looping():
+            w.append('You repeated the same input 4 times with almost no effect. Change it.')
+        dead = sorted(self.noop.get(skey, ()))[:5]
+        if dead:
+            w.append('On this screen these inputs did nothing: ' + ' | '.join(d[:60] for d in dead))
+        return '\n'.join(w)
+
+    def _time(self, info, el):
+        rem = info.get('remaining_s')
+        return f'Game time: {el:.0f} s played' + (f', {float(rem):.0f} s left.' if rem is not None else '.')
+
+    def _act_prompt_split(self, info, el, refused, skey):
+        static_parts = [self._brief(info)]
+        if self.notes:
+            static_parts.append('NOTES from your coach:\n' + self.notes)
+        if OURS_REFLECT and self.reflections:
+            static_parts.append('LESSONS from earlier failed tries (apply these):\n'
+                                + ' | '.join(r for _, r in self.reflections))
+        dyn_parts = [self._time(info, el), 'Recent inputs (oldest first):\n' + self._log_text(4)]
+        w = self._warnings(refused, skey)
+        if w:
+            dyn_parts.append('WARNING: ' + w)
+        dyn_parts.append('The screenshot is NOW. Your commands:')
+        return '\n'.join(static_parts), '\n'.join(dyn_parts)
+
+    def _stall_inputs(self, current, el, refused, static_p, dyn_p):
+        if (refused or not (self.frozen >= 3 or self._looping()) or coach_reads_menu(self.notes)
+                or el - self.last_stall_frame_at < 5.0):
+            return [current], (static_p, dyn_p)
+        earlier = next(((t, j) for t, j in reversed(self.frames) if 1.5 <= el - t <= 5.0), None)
+        if earlier is None:
+            return [current], (static_p, dyn_p)
+        try:
+            t, jpeg = earlier
+            previous = Image.open(io.BytesIO(jpeg)).convert('RGB')
+            if self.fbox is not None:
+                previous = previous.crop(self.fbox)
+            previous.thumbnail((384, 384))
+            self.last_stall_frame_at = el
+            hint = (f'First image: {el - t:.1f}s ago. Second image: NOW. Use the second image for coordinates. '
+                    'Compare your last inputs with what visibly changed.\n')
+            return [previous, current], (static_p, hint + dyn_p)
+        except Exception:
+            return [current], (static_p, dyn_p)
+
+    def _plan_images(self, el):
+        frames = list(self.frames)
+        now = frames[-1]
+        chosen = []
+        for age in (8.0, 3.0):
+            older = [f for f in frames[:-1] if f[0] <= el - age + 0.6]
+            if older and all(older[-1][0] != c[0] for c in chosen):
+                chosen.append(older[-1])
+        return [(t, self._view(Image.open(io.BytesIO(j)).convert('RGB'))) for t, j in chosen + [now]]
+
+    def _diff_image(self, prev, cur):
+        try:
+            a = np.asarray(prev.convert('RGB'), dtype=np.int16)
+            b = np.asarray(cur.convert('RGB'), dtype=np.int16)
+            if a.shape != b.shape:
+                return None
+            mask = np.abs(a - b).max(axis=2) > DIFF_EPS
+            if mask.mean() < DIFF_MIN_SHARE:
+                return None
+            out = (b.mean(axis=2, keepdims=True).repeat(3, axis=2) * 0.18 + 12).astype(np.uint8)
+            out[mask] = b[mask].astype(np.uint8)
+            return Image.fromarray(out)
+        except Exception:
+            return None
+
+    def _ctl_brief(self, el):
+        parts = []
+        try:
+            tr = self.ctl_track
+            if tr.view is not None:
+                cur, prev = tr.view, tr.prev
+            else:
+                tr = None
+                fr = list(self.frames)
+                cur = ctl_view(Image.open(io.BytesIO(fr[-1][1])).convert('RGB'), self.fbox)
+                prev = ctl_view(Image.open(io.BytesIO(fr[-2][1])).convert('RGB'), self.fbox) if len(fr) >= 2 else None
+            parts.append('COLOURS now (approximate rgb, share, largest blobs on 0-999 grid; static = unchanged 5s):\n'
+                         + ctl_palette(cur, prev, tracker=tr))
+        except Exception as e:
+            print('ctl palette error:', repr(e)[:160])
+        if self.ctl is not None:
+            parts.append('CONTROLLER: ' + self.ctl.status(el) + '\n' + self.ctl.src)
+            if self.ctl_note:
+                parts.append('CONTROLLER NOTE: ' + self.ctl_note)
+        else:
+            parts.append('CONTROLLER: none' + (f' ({self.ctl_note})' if self.ctl_note else ''))
+        return '\n'.join(parts)
+
+    def _repair_request(self, info, el, err):
+        img = self._view(Image.open(io.BytesIO(self.frames[-1][1])).convert('RGB'))
+        text = [
+            self._brief(info),
+            self._time(info, el),
+            self._ctl_brief(el),
+            'FAILED CONTROLLER EVENT (fix the exact bug and return a clean <=25-line def control(s):):\n' + err[:1600],
+        ]
+        return (SYSTEM_REPAIR, [img], '\n'.join(text), 'SCREEN:', 750, 'repair', 0, None)
+
+    def _plan_request(self, info, el, refused, deep=True):
+        mgr = self._get_manager()
+        imgs = self._plan_images(el)
+        if self.convo.turns:
+            imgs = imgs[-2:]
+        text = ([] if self.convo.turns else [self._brief(info)]) + [self._time(info, el)]
+        if not self.convo.turns and self.journal:
+            text.append(self._journal_text(el))
+        elif not self.convo.turns and self.notes:
+            text.append('Your previous notes:\n' + self.notes)
+        if self.scores:
+            text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
+        if OURS_REFLECT and self.reflections and (self.reflect_dirty or not self.convo.turns
+                                                  or self.convo.tokens >= CONVO_TRIM_AT):
+            text.append('LESSONS from earlier failed tries in this game:\n'
+                        + '\n'.join(f'- {r}' for _, r in self.reflections))
+            self.reflect_dirty = False
+        if (OURS_STAGNATION and not self.turn_hold and self.score_last is not None
+                and self.score_flat >= STAGNANT_N and el - self.score_up_t >= STAGNANT_S
+                and not coach_reads_menu(self.notes)):
+            text.append(f'WARNING: score has not increased for {el - self.score_up_t:.0f}s (now {self.scores[-1][1]}). '
+                        'Only the best score of the whole run counts. Work out what is missing (upgrade, wave button, '
+                        'wrong target, wrong mode, loop) and change tactic!')
+        text.append('Recent inputs (oldest first):\n' + self._log_text(8))
+        w = self._warnings(refused, _screen_key(self.prev_small))
+        if w:
+            text.append('WARNING: ' + w)
+        if self.turn_hold:
+            t = f'MODE turns: only your ACT lines play ({self.turn_moves} moves so far).'
+            if self.turn_live_prev >= TURN_LIVE_EPS:
+                t += f' Note: screen still changed up to {100 * self.turn_live_prev:.1f}% without input: if real-time, switch MODE: live.'
+            text.append(t)
+        text.append(self._ctl_brief(el))
+        bb = self.big_before
+        if bb is not None and (self.plan_t is None or bb[2] > self.plan_t):
+            if all(abs(t - bb[0]) > 0.5 for t, _ in imgs):
+                try:
+                    imgs = [(bb[0], self._view(Image.open(io.BytesIO(bb[1])).convert('RGB')))] + imgs
+                    text.append(f'The screen changed completely at t={bb[2]:.0f}s (game over / new level / menu?). '
+                                f'FIRST image is just before at t={bb[0]:.0f}s: inspect what happened and fill REFLECT.')
+                except Exception:
+                    pass
+            self.big_before = None
+        ages = ', '.join(f'{el - t:.0f} s ago' for t, _ in imgs[:-1])
+        diff = self._diff_image(imgs[-2][1], imgs[-1][1]) if len(imgs) >= 2 else None
+        if diff is not None:
+            text.append(f'Screenshots: {ages + ", " if ages else ""}and NOW, then a CHANGES image showing changed pixels.')
+            imgs = imgs + [(el, diff)]
+        else:
+            text.append(f'Screenshots: {ages + ", " if ages else ""}and NOW (last).')
+        self._convo_trim(info, el)
+        budget = COACH_THINK_DEEP if deep else COACH_THINK_FAST
+        max_new = mgr.timing['PLAN_MAX_TOKENS'] if mgr else 1000
+        return (SYSTEM_PLAN, [im for _, im in imgs], '\n'.join(text), 'SCREEN:', max_new, 'plan', budget, self.convo)
+
+    def _convo_trim(self, info, el):
+        c = self.convo
+        if c.tokens < CONVO_TRIM_AT or len(c.messages) < 2 * (CONVO_KEEP_PAIRS + 1):
+            return
+        kept = [json.loads(json.dumps(m)) for m in c.messages[-2 * CONVO_KEEP_PAIRS:]]
+        for m in kept[:-2]:
+            if m['role'] == 'user' and isinstance(m['content'], list):
+                m['content'] = [p for p in m['content'] if p.get('type') == 'text']
+        head = (self._brief(info) + '\n' + self._journal_text(el)
+                + '\n(Earlier turns dropped to save memory; recent replies are above.)\n\n')
+        first = kept[0]
+        if isinstance(first['content'], list):
+            for p in first['content']:
+                if p.get('type') == 'text':
+                    p['text'] = head + p['text']
+                    break
+        else:
+            first['content'] = head + str(first['content'])
+        c.messages, c.tokens = kept, 0
+        c.trims += 1
+        COACH_STATS['trims'] += 1
+
+    def _journal_text(self, el):
+        rows = []
+        for t, f in self.journal:
+            parts = [f'{k}: {f[k]}' for k in ('SCREEN', 'SCORE', 'LEARNED', 'PLAN', 'MODE', 'ACT') if f.get(k)]
+            rows.append(f'[{max(0.0, el - t):.0f} s ago] ' + ' | '.join(parts))
+        while len(rows) > 1 and sum(len(r) + 1 for r in rows) > JOURNAL_MAX_CHARS:
+            rows.pop(0)
+        return ('Your replies so far in this game (oldest first):\n' + '\n'.join(rows))
+
+    def _read_advice(self, out, el, *, allow_actions=True, info=None):
+        fields = {}
+        for line in out.splitlines():
+            m = re.match(r'\s*(SCREEN|SCORE|LEARNED|PLAN|MODE|ACT)\s*:\s*(.*)', line)
+            if m:
+                fields[m.group(1)] = m.group(2).strip()
+        if OURS_FIELDS or OURS_REFLECT:
+            in_fence = False
+            for line in out.splitlines():
+                if line.lstrip().startswith('```'):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                m = re.match(r'\s*[*_]*\s*(SCREEN|SCORE|LEARNED|REFLECT|PLAN|MODE|ACT)\s*[*_]*\s*:\s*[*_]*\s*(.*)', line, re.I)
+                if m:
+                    k = m.group(1).upper()
+                    if k == 'REFLECT' or (OURS_FIELDS and k not in fields):
+                        fields[k] = m.group(2).strip().rstrip('*_').strip()
+
+        rf = fields.pop('REFLECT', '').strip().strip('"\'')
+        if OURS_REFLECT and rf and not re.match(r'(?i)^(none|n/?a|-|no\b|nothing)', rf):
+            rf = rf[:REFLECT_MAX]
+            if all(rf != r for _, r in self.reflections):
+                self.reflections.append((el, rf))
+                self.reflect_dirty = True
+
+        notes = [f'{k}: {fields[k][:JOURNAL_NOTE_MAX]}' for k in ('SCREEN', 'LEARNED', 'PLAN') if fields.get(k)]
+        kept = {k: fields[k][:JOURNAL_FIELD_MAX] for k in ('SCREEN', 'SCORE', 'LEARNED', 'PLAN', 'MODE', 'ACT') if fields.get(k)}
+        if kept:
+            self.journal.append((el, kept))
+            del self.journal[:-JOURNAL_N]
+        if notes:
+            self.notes = '\n'.join(notes)
+
+        if allow_actions:
+            self._ctl_advice(out)
+            self._turn_advice(fields, info=info)
+            if fields.get('ACT') and self.coach_request_skey is not None:
+                c_ops = parse_program('ACT: ' + fields['ACT'])
+                if c_ops:
+                    self.fresh_coach_move = (c_ops, self.coach_request_skey)
+
+        sc = fields.get('SCORE', '').strip()
+        if sc:
+            sc = _SCORE_BEST_RE.sub(' ', sc).strip()
+        if sc and sc != '?':
+            self.scores.append((el, sc[:24]))
+            nums = re.findall(r'-?\d+(?:\.\d+)?', sc.replace(',', ''))
+            if nums:
+                try:
+                    val = float(nums[0])
+                    self.num_scores.append((el, val))
+                    if self.score_best is None or val > self.score_best:
+                        self.score_best = val
+                        self.score_up_t = el
+                        self.score_flat = 0
+                    elif self.score_last is not None and val == self.score_last:
+                        self.score_flat += 1
+                    else:
+                        self.score_up_t = el
+                        self.score_flat = 0
+                    self.score_last = val
+                except ValueError:
+                    pass
+
+    def _turn_advice(self, fields, info=None):
+        mode = re.sub(r'[^a-z]', ' ', fields.get('MODE', '').lower()).split()
+        ops = parse_program('ACT: ' + fields['ACT']) if fields.get('ACT') else []
+        busy = self.ctl is not None and self.ctl.on
+        self.turn_live_prev, self.turn_live = self.turn_live, 0.0
+        mouse = any(o.get('op') in ('click', 'clicks', 'drag') or (o.get('op') == 'hold' and o.get('buttons')) for o in ops)
+        brief_txt = ((info or {}).get('title', '') + ' ' + (info or {}).get('description', '')) if info else (self.desc or '')
+        is_live_merge = bool(_LIVE_MERGE_RE.search(brief_txt))
+        static_kb_turn = (not is_live_merge and self.static_idle_streak >= 2 and self.turn_live_prev < TURN_LIVE_EPS)
+        wants_turn = bool(mode and mode[0].startswith('turn'))
+        self.is_deliberate_turn = wants_turn and not busy and (mouse or static_kb_turn)
+        if self.is_deliberate_turn and ops:
+            self.turn_hold, self.turn_ops, self.turn_until = True, ops, None
+            self.turn_t = self.last_elapsed
+        else:
+            self.turn_hold, self.turn_ops, self.turn_until = False, None, None
+
+    def _ctl_step(self, frame, el, delta, refused, W, H, skey):
+        c = self.ctl
+        why = ('scene change' if delta > BIG_CHANGE else
+               'input refused: ' + refused[:60] if refused else
+               'not renewed by the coach' if el - c.renewed > CTL_MAX_S else '')
+        if not why:
+            self.ctl_prev, self.ctl_cur = self.ctl_cur, (
+                self.ctl_vnow if self.ctl_vnow is not None else ctl_view(frame, self.fbox)
+            )
+            c.still = c.still + 1 if ctl_still(self.ctl_cur, self.ctl_prev) else 0
+            self.frozen, self.win_active = c.still, 0.0
+            if c.still >= CTL_STILL:
+                why = 'frozen screen'
+        if not why:
+            text, fail = c.call(self.ctl_cur, self.ctl_prev, el, self.ctl_track)
+            self.mode = 'ctl'
+            if fail:
+                if c.errors < CTL_MAX_ERR:
+                    self.last_action = '[ctl] error: ' + fail[:100]
+                    return Action('skip'), 0.0
+                why = 'error: ' + fail
+            elif text.upper().startswith('DONE'):
+                why = 'it returned DONE'
+            elif not text and el - max(c.t0, c.last_t) > 5.0:
+                why = 'no command for five seconds'
+            elif not text or (
+                text == c.last and el - c.last_t < CTL_RESEND_S
+                and text.lower().startswith(('hold ', 'keys ', 'move '))
+                and len(parse_program(text)) == 1
+                and parse_program(text)[0].get('ms') is None
+            ):
+                self.last_action = '[ctl] (keep) ' + c.last
+                return Action('skip'), 0.0
+            else:
+                ops = parse_program(text)
+                if ops:
+                    if text == c.last and self.run_entry and el + 0.20 < self.commit_until - 0.05:
+                        self.last_action = '[ctl] (commit) ' + c.last
+                        return Action('skip'), 0.0
+                    c.last, c.last_t = text, el
+                    return self._send(ops, W, H, el, skey), 0.0
+                c.errors += 1
+                c.err = 'unreadable command ' + repr(text[:60])
+                if c.errors < CTL_MAX_ERR:
+                    self.last_action = '[ctl] ' + c.err
+                    return Action('skip'), 0.0
+                why = 'error: ' + c.err
+        self._ctl_stop(why, el, drop=why.startswith('error'))
+        if why.startswith('error') and self.repair_due is None:
+            self.repair_due = (el, f'runtime {why}\n{c.src[:1200]}')
+        return None
+
+    def _ctl_stop(self, why, el, drop=False):
+        c = self.ctl
+        if c is None:
+            return
+        if c.on:
+            self.ctl_events.append(f'stop {el:.1f}s after {c.n} calls: {why}')
+        c.on, c.stopped, c.stop_t = False, why, el
+        self.ctl_cur = self.ctl_prev = None
+        if drop:
+            self.ctl_note = f'your last controller was dropped: {why}'
+            self.ctl = None
+
+    def _ctl_advice(self, out):
+        m = re.search(r'(?im)^[ \t*#]*CODE[ \t*]*:', out)
+        if not m:
+            return
+        rest = out[m.end():]
+        head = rest.strip().lower().lstrip('*_` ')
+        el = self.last_elapsed
+        if 'def control' not in rest:
+            if head.startswith('keep') and self.ctl is not None:
+                if not self.ctl.on:
+                    self.ctl_events.append(f'resume {el:.1f}s')
+                    self.ctl.still = 0
+                self.ctl.on, self.ctl.renewed, self.ctl.errors = True, el, 0
+            elif head.startswith(('none', 'no', 'stop', 'n/a', '-')) and self.ctl is not None:
+                self._ctl_stop('the coach said none', el)
+                self.ctl = None
+            return
+        code = ctl_source(rest)
+        fn, err = ctl_compile(code)
+        if fn is not None and (self.ctl is None or self.ctl.src != code):
+            t_err = ctl_trial(fn, code, list(self.ctl_samples), self.ctl_track)
+            if t_err:
+                fn, err = None, t_err
+        if fn is None:
+            self.ctl_note = f'your last controller was rejected: {err}'
+            self.ctl_events.append(f'reject {el:.1f}s: {err}\n{code[:1500]}')
+            return
+        if self.ctl is not None and self.ctl.src == code:
+            if not self.ctl.on:
+                self.ctl_events.append(f'resume {el:.1f}s (same code)')
+                self.ctl.still = 0
+            self.ctl.on, self.ctl.renewed, self.ctl.errors = True, el, 0
+            return
+        self.ctl = Controller(fn, code, el)
+        self.ctl_note = ''
+        self.ctl_cur = self.ctl_prev = None
+        self.ctl_events.append(f'start {el:.1f}s:\n{code}')
+        del self.ctl_events[:-32]
+
+BACKGROUND_COACH = BackgroundCoach()
+
+
+def make_model_agent():
+    return ApexAgent(lambda: MANAGER, lambda: BACKGROUND_COACH)
+
+
+QwenAgent = ApexAgent
+MODEL_AGENT = make_model_agent
+
+# ---- v7 patch: rescue a move from a prose reply (v7 = v5 + this block) ----
+# In the v5 10-minute runs the fast actor sometimes answered with a sentence such as
+# "The player is on the green line. I'll hold ArrowUp" instead of a command line. v5 found
+# no command, skipped that turn and asked again (Blarglike lost about 63 s of 600 this way).
+# Only the fast actor's reply is rescued (one call site), and only when v5 finds no move
+# at all: it looks for command phrases inside the sentences, ignores negated ones
+# ("don't press Space"), and uses the LAST one that parses on its own. Mixed bracket
+# clicks stay refused, as in v5.
+_V7 = {'rescued': 0, 'tried': 0}
+_V7_CMD = re.compile(r'(?i)\b(?:tap|press|hold|clicks|click|rclick|dblclick|move|drag|scroll|type)\b')
+_V7_NEG = re.compile(r"(?i)(?:\bnot|n't|\bnever|\bavoid|\bstop|\bwithout|\binstead of)\s+(?:\w+\s+){0,2}$")
+
+
+def _v7_rescue(text):
+    _V7['tried'] += 1
+    if not isinstance(text, str) or re.search(r'(?i)click[ \t:]*\[', text):
+        return []
+    clean = text.replace('`', ' ').replace('*', ' ').replace('"', ' ').replace("'ll ", ' will ')
+    best = []
+    starts = [m.start() for m in _V7_CMD.finditer(clean)]
+    for i, st in enumerate(starts):
+        if _V7_NEG.search(clean[max(0, st - 30):st]):
+            continue
+        end = starts[i + 1] if i + 1 < len(starts) else len(clean)
+        cand = re.split(r'[.\n;!?,]', clean[st:end])[0]
+        cand = re.split(r'(?i)\s+(?:to|so|then|and|until|while|because|which|that|yet|just|now)\b', cand)[0]
+        try:
+            ops = parse_program(cand.strip())
+        except Exception:
+            ops = []
+        if ops:
+            best = ops
+    if best:
+        _V7['rescued'] += 1
+    return best
+
+

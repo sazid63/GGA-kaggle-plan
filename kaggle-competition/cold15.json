@@ -1,0 +1,66 @@
+[
+  {
+    "seed": 131,
+    "catches": 11,
+    "attempts": 12,
+    "skill_calls": 116,
+    "steps": 128,
+    "p95_ms": 28.525985009036955
+  },
+  {
+    "seed": 132,
+    "catches": 10,
+    "attempts": 12,
+    "skill_calls": 116,
+    "steps": 128,
+    "p95_ms": 29.291734925936908
+  },
+  {
+    "seed": 133,
+    "catches": 12,
+    "attempts": 12,
+    "skill_calls": 107,
+    "steps": 119,
+    "p95_ms": 25.489479955285788
+  },
+  {
+    "seed": 134,
+    "catches": 12,
+    "attempts": 12,
+    "skill_calls": 119,
+    "steps": 131,
+    "p95_ms": 24.952200066763908
+  },
+  {
+    "seed": 135,
+    "catches": 12,
+    "attempts": 12,
+    "skill_calls": 109,
+    "steps": 121,
+    "p95_ms": 29.23340001143515
+  },
+  {
+    "seed": 136,
+    "catches": 10,
+    "attempts": 12,
+    "skill_calls": 110,
+    "steps": 122,
+    "p95_ms": 27.20669495756738
+  },
+  {
+    "seed": 137,
+    "catches": 10,
+    "attempts": 12,
+    "skill_calls": 122,
+    "steps": 134,
+    "p95_ms": 26.091364974854514
+  },
+  {
+    "seed": 138,
+    "catches": 10,
+    "attempts": 12,
+    "skill_calls": 106,
+    "steps": 118,
+    "p95_ms": 25.67340495879762
+  }
+]

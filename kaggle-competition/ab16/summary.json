@@ -1,0 +1,390 @@
+{
+  "off_line_0_v3": {
+    "decisions": 33,
+    "boundary": 1,
+    "calls": 30,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 2,
+    "drops": 0,
+    "applied": 31,
+    "first_tick": 1,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      361.5,
+      772.1
+    ],
+    "tools": {
+      "skip": 2,
+      "sequence": 26,
+      "click": 3,
+      "press_key": 2
+    }
+  },
+  "off_line_0_motion": {
+    "decisions": 45,
+    "boundary": 0,
+    "calls": 28,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 16,
+    "drops": 0,
+    "applied": 29,
+    "first_tick": 1,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      364.1,
+      409.6
+    ],
+    "tools": {
+      "skip": 16,
+      "sequence": 25,
+      "click": 2,
+      "press_key": 2
+    }
+  },
+  "blarglike_0_motion": {
+    "decisions": 49,
+    "boundary": 1,
+    "calls": 24,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 14,
+    "drops": 0,
+    "applied": 35,
+    "first_tick": 11,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      361.5,
+      550.3
+    ],
+    "tools": {
+      "skip": 14,
+      "sequence": 17,
+      "press_key": 13,
+      "click": 5
+    }
+  },
+  "blarglike_0_v3": {
+    "decisions": 41,
+    "boundary": 1,
+    "calls": 23,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 4,
+    "drops": 0,
+    "applied": 37,
+    "first_tick": 2,
+    "median_age_ms": 400,
+    "actor_step_ms": [
+      361.8,
+      593.9
+    ],
+    "tools": {
+      "skip": 4,
+      "sequence": 17,
+      "press_key": 14,
+      "click": 6
+    }
+  },
+  "asteroid_capitalist_0_v3": {
+    "decisions": 61,
+    "boundary": 1,
+    "calls": 19,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 35,
+    "drops": 0,
+    "applied": 26,
+    "first_tick": 8,
+    "median_age_ms": 600.0,
+    "actor_step_ms": [
+      390.9,
+      445.2
+    ],
+    "tools": {
+      "skip": 35,
+      "sequence": 26
+    }
+  },
+  "asteroid_capitalist_0_motion": {
+    "decisions": 55,
+    "boundary": 0,
+    "calls": 22,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 26,
+    "drops": 0,
+    "applied": 29,
+    "first_tick": 8,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      436.6,
+      455.9
+    ],
+    "tools": {
+      "skip": 26,
+      "sequence": 29
+    }
+  },
+  "cavebots_0_motion": {
+    "decisions": 40,
+    "boundary": 1,
+    "calls": 32,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 4,
+    "drops": 0,
+    "applied": 36,
+    "first_tick": 4,
+    "median_age_ms": 600.0,
+    "actor_step_ms": [
+      360.0,
+      528.4
+    ],
+    "tools": {
+      "skip": 4,
+      "sequence": 20,
+      "click": 16
+    }
+  },
+  "cavebots_0_v3": {
+    "decisions": 92,
+    "boundary": 0,
+    "calls": 6,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 81,
+    "drops": 0,
+    "applied": 11,
+    "first_tick": 5,
+    "median_age_ms": 400,
+    "actor_step_ms": [
+      314.8,
+      340.5
+    ],
+    "tools": {
+      "skip": 81,
+      "sequence": 4,
+      "click": 7
+    }
+  },
+  "off_line_1_motion": {
+    "decisions": 37,
+    "boundary": 0,
+    "calls": 32,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 4,
+    "drops": 0,
+    "applied": 33,
+    "first_tick": 1,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      367.8,
+      560.3
+    ],
+    "tools": {
+      "skip": 4,
+      "sequence": 27,
+      "click": 4,
+      "press_key": 2
+    }
+  },
+  "off_line_1_v3": {
+    "decisions": 41,
+    "boundary": 1,
+    "calls": 28,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 12,
+    "drops": 0,
+    "applied": 29,
+    "first_tick": 1,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      364.1,
+      678.6
+    ],
+    "tools": {
+      "skip": 12,
+      "sequence": 25,
+      "click": 2,
+      "press_key": 2
+    }
+  },
+  "blarglike_1_v3": {
+    "decisions": 49,
+    "boundary": 1,
+    "calls": 24,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 18,
+    "drops": 0,
+    "applied": 31,
+    "first_tick": 2,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      336.8,
+      545.2
+    ],
+    "tools": {
+      "skip": 18,
+      "sequence": 19,
+      "click": 4,
+      "press_key": 8
+    }
+  },
+  "blarglike_1_motion": {
+    "decisions": 51,
+    "boundary": 0,
+    "calls": 25,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 8,
+    "drops": 0,
+    "applied": 43,
+    "first_tick": 17,
+    "median_age_ms": 400,
+    "actor_step_ms": [
+      341.8,
+      519.7
+    ],
+    "tools": {
+      "skip": 8,
+      "sequence": 16,
+      "press_key": 17,
+      "click": 10
+    }
+  },
+  "asteroid_capitalist_1_motion": {
+    "decisions": 57,
+    "boundary": 1,
+    "calls": 22,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 27,
+    "drops": 0,
+    "applied": 30,
+    "first_tick": 8,
+    "median_age_ms": 600.0,
+    "actor_step_ms": [
+      355.7,
+      422.8
+    ],
+    "tools": {
+      "skip": 27,
+      "sequence": 28,
+      "click": 2
+    }
+  },
+  "asteroid_capitalist_1_v3": {
+    "decisions": 59,
+    "boundary": 0,
+    "calls": 21,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 30,
+    "drops": 0,
+    "applied": 29,
+    "first_tick": 8,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      370.1,
+      461.4
+    ],
+    "tools": {
+      "skip": 30,
+      "sequence": 28,
+      "move": 1
+    }
+  },
+  "cavebots_1_v3": {
+    "decisions": 90,
+    "boundary": 0,
+    "calls": 5,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 80,
+    "drops": 0,
+    "applied": 10,
+    "first_tick": 5,
+    "median_age_ms": 300.0,
+    "actor_step_ms": [
+      403.8,
+      426.9
+    ],
+    "tools": {
+      "skip": 80,
+      "sequence": 7,
+      "click": 3
+    }
+  },
+  "cavebots_1_motion": {
+    "decisions": 41,
+    "boundary": 1,
+    "calls": 26,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 9,
+    "drops": 0,
+    "applied": 32,
+    "first_tick": 6,
+    "median_age_ms": 600.0,
+    "actor_step_ms": [
+      502.5,
+      558.2
+    ],
+    "tools": {
+      "skip": 9,
+      "sequence": 25,
+      "click": 6,
+      "press_key": 1
+    }
+  },
+  "motion": {
+    "decisions": 375,
+    "boundary": 4,
+    "calls": 211,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 108,
+    "drops": 0,
+    "applied": 267,
+    "first_tick": 56,
+    "median_age_ms": 600,
+    "actor_step_ms": [
+      369.8,
+      557.8
+    ],
+    "tools": {
+      "skip": 108,
+      "sequence": 187,
+      "click": 45,
+      "press_key": 35
+    }
+  },
+  "v3": {
+    "decisions": 466,
+    "boundary": 5,
+    "calls": 156,
+    "hints": 0,
+    "rejected": 0,
+    "skips": 262,
+    "drops": 0,
+    "applied": 204,
+    "first_tick": 32,
+    "median_age_ms": 600.0,
+    "actor_step_ms": [
+      364.0,
+      659.3
+    ],
+    "tools": {
+      "skip": 262,
+      "sequence": 152,
+      "click": 25,
+      "press_key": 26,
+      "move": 1
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "id": "sajidhossain004/gga-apex-vision-ab15",
+  "id_no": 153499408,
+  "title": "GGA Apex Vision AB15",
+  "code_file": "gga-apex-vision-ab15.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": false,
+  "keywords": [
+    "gpu"
+  ],
+  "dataset_sources": [
+    "dfranzen/pennyroyal-v253",
+    "carsonrodrigues/py312-portable"
+  ],
+  "kernel_sources": [
+    "ozertuu/gga-0-397-sglang-cache-builder"
+  ],
+  "competition_sources": [
+    "generalist-gaming-agent"
+  ],
+  "model_sources": [
+    "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1",
+    "dfranzen/albucino-qwen3.8-flash-next-w4a16-fp8ple/Transformers/default/1",
+    "dfranzen/intel-qwen3.8-flash-next-w4a16-autoround/Transformers/default/1"
+  ],
+  "docker_image": "",
+  "machine_shape": "NvidiaRtxPro6000"
+}

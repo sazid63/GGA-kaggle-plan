@@ -1,0 +1,59 @@
+{
+  "training": 12326,
+  "titles": [
+    "Breakout",
+    "Asteroids",
+    "Boxing",
+    "MsPacman",
+    "Seaquest",
+    "Pong",
+    "SpaceInvaders",
+    "Frostbite",
+    "Qbert",
+    "BeamRider",
+    "BankHeist",
+    "Amidar",
+    "Enduro",
+    "BattleZone",
+    "Venture",
+    "Centipede"
+  ],
+  "eval": {
+    "Assault": [
+      113,
+      29,
+      0,
+      0
+    ],
+    "Riverraid": [
+      448,
+      146,
+      16,
+      16
+    ],
+    "Hero": [
+      912,
+      584,
+      67,
+      67
+    ],
+    "Krull": [
+      612,
+      243,
+      43,
+      43
+    ],
+    "Kangaroo": [
+      953,
+      261,
+      22,
+      15
+    ],
+    "DemonAttack": [
+      918,
+      677,
+      12,
+      12
+    ]
+  }
+}
